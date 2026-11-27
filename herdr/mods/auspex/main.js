@@ -209,6 +209,7 @@ export default class Auspex extends View {
     }
     this.subs = {};            // root → { at, list: [{ path, parent, name, url, mark, recorded, ...status, branch, commit }] }
     this.subOpen = new Set();  // opened submodule nodes (repo|path); all start collapsed
+    try { this.subsShut = localStorage.getItem("subs-collapsed") === "1"; } catch { this.subsShut = false; } // the whole SUBMODULES section; open by default
     this.repo = null;          // { root, machine, branch, upstream, ahead, behind, staged, unstaged, untracked, conflicts, commit }
     this.cwdKey = null;
     this.busy = false;
@@ -452,6 +453,12 @@ export default class Auspex extends View {
   // Opens or closes one submodule node (until AUSPEX restarts; they start collapsed).
   toggleSub(key) {
     if (this.subOpen.has(key)) this.subOpen.delete(key); else this.subOpen.add(key);
+  }
+
+  // Opens or closes the whole SUBMODULES section, remembered across reloads.
+  toggleSubs() {
+    this.subsShut = !this.subsShut;
+    try { localStorage.setItem("subs-collapsed", this.subsShut ? "1" : "0"); } catch {}
   }
 
   // Full commit message in a dialog (this mod, opened again with props.commit).
@@ -764,7 +771,15 @@ export default class Auspex extends View {
       // Submodules: the import hierarchy as a tree; a click opens or closes one node.
       const subs = this.subs[r.root]?.list ?? [];
       if (subs.length) {
-        body.child(div().text_size(10.5).text_color(t.dim).mt(12).mb(4).child(`SUBMODULES · ${subs.length}`));
+        const stray = subs.filter((y) => y.mark || (y.staged ?? 0) + (y.unstaged ?? 0) + (y.untracked ?? 0) + (y.conflicts ?? 0) > 0).length;
+        body.child(h_flex().id("subs-head").gap(4).items_center().text_size(10.5).text_color(t.dim).mt(12).mb(4).cursor_pointer()
+          .hover((el) => el.bg(t.hover)).tooltip(this.subsShut ? "open the submodules" : "close the submodules")
+          .on_click((_e, cx) => { this.toggleSubs(); cx.notify(); })
+          .child(div().w(10).flex_none().text_color(t.accent).child(this.subsShut ? "▸" : "▾"))
+          .child(div().flex_1().min_w(0).truncate().child(`SUBMODULES · ${subs.length}`))
+          .when(this.subsShut && stray > 0, (el) => el.child(div().flex_none().text_color(t.working).child(`${stray} not synced`))));
+      }
+      if (subs.length && !this.subsShut) {
         const mark = { "+": ["MOVED", t.working, "checked-out commit differs from the one recorded here"], "-": ["UNINIT", t.dim, "not initialized"], "U": ["CONFLICT", t.blocked, "merge conflict"] };
         const kids = (path) => subs.filter((y) => y.parent === path);
         const node = (x, lead, last, depth) => {
