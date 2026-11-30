@@ -1,5 +1,7 @@
 // New space with Claude running under the company or personal profile.
-// Enter creates, Esc cancels, Tab switches the profile.
+// Enter creates, Esc cancels, Tab / Shift-Tab switch the profile.
+// Tab is a keymap action (focus_next) that the name Input takes before on_key_down sees it,
+// so Tab and Shift-Tab are bound to our own actions (as help-plus does), not read in key().
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, theme, focused, home, pickFolder } from "herdr";
@@ -9,10 +11,17 @@ const PROFILES = [
   { id: "personal", label: "Personal", argv: () => ["env", `CLAUDE_CONFIG_DIR=${home()}/.claude-personal`, "claude"] },
 ];
 
+const PROFILE_KEYS = ["ClaudeSpace", "ClaudeSpace > Input"].flatMap((context) => [
+  { keystroke: "tab", action: "claude_space::NextProfile", context },
+  { keystroke: "shift-tab", action: "claude_space::PrevProfile", context },
+]);
+let profileKeysBound = false; // the keymap is the app's: install once per load, not per opening
+
 export default class ClaudeSpace extends View {
   init(_props, cx) {
     let last = null;
     try { last = localStorage.getItem("profile"); } catch {}
+    if (!profileKeysBound) { cx.bind_keys(PROFILE_KEYS); profileKeysBound = true; }
     this.profile = props()?.profile ?? (PROFILES.some((p) => p.id === last) ? last : "company");
     this.folder = focused()?.cwd ?? home();
     this.name = "";
@@ -40,11 +49,12 @@ export default class ClaudeSpace extends View {
 
   key(e, cx) {
     if (e.key === "escape") { this.close_(); cx.stop_propagation(); }
-    else if (e.key === "tab") {
-      const i = PROFILES.findIndex((p) => p.id === this.profile);
-      this.profile = PROFILES[(i + 1) % PROFILES.length].id;
-      cx.stop_propagation(); cx.notify();
-    }
+  }
+
+  stepProfile(d, cx) {
+    const i = PROFILES.findIndex((p) => p.id === this.profile);
+    this.profile = PROFILES[(i + d + PROFILES.length) % PROFILES.length].id;
+    cx.notify();
   }
 
   render() {
@@ -64,7 +74,10 @@ export default class ClaudeSpace extends View {
         .child(p.label);
     };
     const shortFolder = this.folder.startsWith(home()) ? "~" + this.folder.slice(home().length) : this.folder;
-    return v_flex().id("claude-space").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+    return v_flex().id("claude-space").key_context("ClaudeSpace").track_focus(this.handle)
+      .on_action("claude_space::NextProfile", (_e, cx) => this.stepProfile(1, cx))
+      .on_action("claude_space::PrevProfile", (_e, cx) => this.stepProfile(-1, cx))
+      .on_key_down((e, cx) => this.key(e, cx))
       .w_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
       .child(h_flex().items_center()
         .child(div().flex_1().text_size(15).font_semibold().child("New Claude space"))
