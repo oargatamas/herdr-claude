@@ -20,8 +20,9 @@ Custom commands (in `~/.local/bin`):
   splitting work across agents, use the `wh:conclave` skill, which drives it; for one Claude beside you to work
   with by hand, the `wh:servo-skull` skill. The `wh` plugin also has `wh:reconsecrate` (update
   from the repo), `wh:augment` (AUSPEX's AUGMENTATIONS, the self-improvement notes, become commits), `wh:petition` (their PR),
-  `wh:scriptorium` (a file opened in a JetBrains IDE's LightEdit, else VS Code) and
-  `wh:expurgate` (a servo-skull cleans the unnecessary comments out of a PR).
+  `wh:scriptorium` (a file opened in a JetBrains IDE's LightEdit, else VS Code),
+  `wh:expurgate` (a servo-skull cleans the unnecessary comments out of a PR) and `wh:noosphere`
+  (a remote machine added to Herdr over ssh: the remote setup to paste, then verified and registered).
 
 Each Claude terminal carries the labels `herdr.profile` and `herdr.claude-session` (set by a
 SessionStart hook); `claude --resume <session> --fork-session` forks a conversation.

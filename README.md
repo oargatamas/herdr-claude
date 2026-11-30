@@ -24,7 +24,7 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
 ### Notes for Claude when installing
 
 - Read `install.sh` before running it. It only writes: `~/.local/bin/{claude-ws,hc-worker}`,
-  `~/.claude/{statusline-account.sh,herdr-profile-label.sh}`, the `wh` Claude plugin (skills `wh:conclave`, `wh:servo-skull`, `wh:reconsecrate`, `wh:augment`, `wh:petition`, `wh:scriptorium`, `wh:expurgate`, from a local marketplace copied to `~/.local/share/herdr-claude/marketplace`), a
+  `~/.claude/{statusline-account.sh,herdr-profile-label.sh}`, the `wh` Claude plugin (skills `wh:conclave`, `wh:servo-skull`, `wh:reconsecrate`, `wh:augment`, `wh:petition`, `wh:scriptorium`, `wh:expurgate`, `wh:noosphere`, from a local marketplace copied to `~/.local/share/herdr-claude/marketplace`), a
   marked block in each profile's `CLAUDE.md`, merged entries in each profile's `settings.json`,
   and its own mods, layout and keys under `~/.config/herdr-app`. Backups:
   `*.bak-herdr-claude-<time>` next to every settings file it changes.
@@ -77,6 +77,13 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
   a given number or branch, else the branch against its base) and sends a servo-skull (`sonnet`/`medium`) to remove the comments its
   changes add that say nothing (restating the code, narrating the change, debug leftovers, commented-out code), keeping the why, warnings,
   API docs, directives and referenced TODOs; it commits once without pushing and reports back, and the caller asks whether to push and close it.
+- **`wh:noosphere` skill** ("noosphere", "annex" or "add a machine to herdr"): asks what kind of machine it is (Linux, macOS,
+  Windows with OpenSSH Server, or another reached through a command such as WSL, fly or docker), checks this side's ssh key (offers to
+  make one and a `~/.ssh/config` Host entry), prints the block to paste on the remote side with this machine's public key filled in
+  (ssh server installed and started, firewall port, `authorized_keys` with the right permissions, Windows administrators' key file,
+  `loginctl enable-linger` on systemd Linux, then the host key fingerprints), verifies the key login (`ssh -o BatchMode=yes`; an unknown
+  host key is trusted only after its fingerprint matches what the remote printed) and registers it with `hc machine add` (`--install`
+  only with your OK), then offers a space there (`herdr-app do space.new --machine`). It never adds a machine on its own or moves a private key.
 - **`wh:reconsecrate` skill**: "update herdr-claude" → local changes in the clone set aside
   (stash / backup branch), reset to `origin/main`, `install.sh` run again.
 - **NOOSPHERIC CENSUS**: a floating window (drag it by its header; it opens where it was left) with every live
@@ -171,6 +178,7 @@ sidebar.
 | `claude/plugins/wh/skills/augment/` | Watches the AUGMENTATIONS notes (`augment-watch.sh`), sends a servo-skull per note (up to 4 at once, worktrees in `<clone>/.claude/worktrees/augment-<id>`, reporting back with `hc send`) and cherry-picks each one's commit onto an `augment/<time>` branch, in a worktree at `~/.local/share/herdr-claude/augment` (takes over an unpublished `litany` one from before the rename) |
 | `claude/plugins/wh/skills/scriptorium/` | Opens files in a JetBrains IDE's LightEdit mode (`open-file.sh <file>...`: the first of PyCharm, IntelliJ IDEA, WebStorm, RubyMine, GoLand, PhpStorm, CLion, Rider, RustRover, DataSpell, DataGrip, Aqua with its launcher on PATH or its `.app` in `/Applications`, `~/Applications`, started detached with `-e`), else in VS Code (`code`); exit 3 when neither is installed |
 | `claude/plugins/wh/skills/expurgate/` | Comment cleanup for a PR: works out the PR and its base, then sends a servo-skull (`../servo-skull/split.sh`) with the brief; it works on the branch checked out here (clean tree required) or in a worktree at `<repo>/.claude/worktrees/expurgate-<branch>` for another branch, commits once, doesn't push |
+| `claude/plugins/wh/skills/noosphere/` | Adds a remote machine to Herdr over ssh: `noosphere.sh` lists `~/.ssh/config` hosts, finds the public key (the target's IdentityFile, `~/.ssh/id_*.pub` or the agent), prints the remote setup block per type (`setup linux\|macos\|windows`), shows host key fingerprints and verifies the key login with a reason on failure (hostkey, auth, refused, timeout, dns); the skill then runs `hc machine add` |
 | `claude/plugins/wh/skills/petition/` | Publishes the augment branch: push, PR to `main` with one line per note, then clears the augment state |
 | `herdr/mods/claude-space/` | The `cmd-shift-n` form (the first tab is named "Cogitator <name>"; Tab / Shift-Tab switch Company / Personal while the name has focus, bound as own actions since the Input takes plain Tab) |
 | `herdr/mods/claude-fork*/` | Fork into a tab, or a split per direction (a shortcut can't pass arguments to a mod) |
