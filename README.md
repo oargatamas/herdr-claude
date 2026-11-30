@@ -163,7 +163,7 @@ sidebar.
 | `claude/plugins/wh/skills/scriptorium/` | Opens files in a JetBrains IDE's LightEdit mode (`open-file.sh <file>...`: the first of PyCharm, IntelliJ IDEA, WebStorm, RubyMine, GoLand, PhpStorm, CLion, Rider, RustRover, DataSpell, DataGrip, Aqua with its launcher on PATH or its `.app` in `/Applications`, `~/Applications`, started detached with `-e`), else in VS Code (`code`); exit 3 when neither is installed |
 | `claude/plugins/wh/skills/expurgate/` | Comment cleanup for a PR: works out the PR and its base, then sends a servo-skull (`../servo-skull/split.sh`) with the brief; it works on the branch checked out here (clean tree required) or in a worktree at `<repo>/.claude/worktrees/expurgate-<branch>` for another branch, commits once, doesn't push |
 | `claude/plugins/wh/skills/petition/` | Publishes the augment branch: push, PR to `main` with one line per note, then clears the augment state |
-| `herdr/mods/claude-space/` | The `cmd-shift-n` form (the first tab is named "Cogitator <name>") |
+| `herdr/mods/claude-space/` | The `cmd-shift-n` form (the first tab is named "Cogitator <name>"; Tab / Shift-Tab switch Company / Personal while the name has focus, bound as own actions since the Input takes plain Tab) |
 | `herdr/mods/claude-fork*/` | Fork into a tab, or a split per direction (a shortcut can't pass arguments to a mod) |
 | `herdr/shared/fork.js` | Copied into every `claude-fork*` mod (mods can't import across folders) |
 | `herdr/mods/spaces-profile/`, `tabs-profile/` | Copies of Herdr's sidebar list and tab bar, with badges |
