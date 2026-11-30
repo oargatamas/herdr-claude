@@ -47,7 +47,7 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
 
 | Shortcut | What it does |
 |---|---|
-| `cmd-shift-n` | New Claude space: name it, pick Company or Personal (Tab) and the machine (Shift-Tab: This Mac or one from `hc machine ls`, with its state; defaults to the focused space's), then the folder (Choose… here, typed on another machine); its first tab is named "Cogitator <name>" |
+| `cmd-shift-n` | New Claude space: name it, pick Company or Personal (Tab) and the machine (Shift-Tab: This Mac or one from `hc machine ls`, with its state; defaults to the focused space's), then the folder (Choose… here, typed on another machine); its first tab is named "Cogitator <name>". Keyboard only: Up/Down move between the rows (the one with the keyboard wears an accent bar), Left/Right change the profile, machine or button, Enter creates (on the local Folder row it opens Choose…), Cmd-O chooses or types the folder, Esc cancels |
 | `cmd-shift-<arrow>` | New Claude session in a split, with the workspace's profile |
 | `cmd-shift-t` | Fork the focused Claude conversation into a new tab |
 | `cmd-ctrl-<arrow>` | Fork the focused Claude conversation into a split |
