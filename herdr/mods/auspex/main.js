@@ -2,7 +2,8 @@
 //   REPO-SPIRIT: git branch, upstream ahead/behind, dirty counts, last commit (icon: full
 //     message in a dialog), submodules with their state and branch (found for detached commits)
 //   PULL-PETITIONS & CI: (a failing PR gets a DIAGNOSE button: Claude in a split, asked why) the PR of every session in the shown tab and PR links found in
-//     those terminals' text, with checks and review state (via gh)
+//     those terminals' text, with checks and review state (via gh); only PRs of the focused
+//     terminal's repository (sessions of the same repo, any folder or worktree; links matching one of its git remotes)
 //   AUGMENTATIONS: self-improvement notes for the Herdr mods and Claude, in a markdown file
 //     (~/.local/share/herdr-claude/todos.md); the expand icon shows them all in a dialog;
 //     the AUGMENT toggle starts or stops a hidden Claude running the wh:augment skill
@@ -35,6 +36,19 @@ const MENTION_EVERY = 60_000; // re-read the shown tab's terminals for PR links
 const MENTION_LINES = 400;    // history lines read above each screen
 // GitHub pull requests, GitLab merge requests, Bitbucket pull requests.
 const PR_URL_RE = /https?:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|gitlab\.[\w.-]+\/[\w./-]+?\/-\/merge_requests\/\d+|bitbucket\.org\/[\w.-]+\/[\w.-]+\/pull-requests\/\d+)/g;
+
+// "host/owner/name" of a git remote url (ssh, scp-like or https; .git suffix, case and credentials dropped).
+const remoteId = (url) => {
+  let u = String(url).trim(), m;
+  if ((m = u.match(/^[\w.+-]+:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.+)$/))) u = `${m[1]}/${m[2]}`;
+  else if ((m = u.match(/^(?:[^@/]*@)?([^/:]+):(.+)$/))) u = `${m[1]}/${m[2].replace(/^\/+/, "")}`;
+  return u.replace(/\/+$/, "").replace(/\.git$/, "").replace(/^www\./, "").toLowerCase();
+};
+// "host/owner/name" of the repository a PR / MR link belongs to.
+const prRepoId = (url) => {
+  const m = url.match(/^https?:\/\/([^/]+)\/(.+?)(?:\/-)?\/(?:pull|merge_requests|pull-requests)\/\d+/);
+  return m ? `${m[1].replace(/^www\./, "")}/${m[2]}`.toLowerCase() : null;
+};
 
 const find = (node, id) => {
   if (node?.id === id) return node;
@@ -268,13 +282,42 @@ export default class Auspex extends View {
   tabKey() {
     const f = focused();
     const terms = panes().filter((p) => p.tab === f?.tab && p.terminal).map((p) => p.terminal).sort().join(",");
-    return `${f?.tab}|${terms}|` + this.tabSessions().map((x) => x.key).sort().join("\n");
+    return `${f?.tab}|${terms}|${this.focusKey()}|` + this.tabSessions().map((x) => x.key).sort().join("\n");
+  }
+
+  // The repository of a folder: its common git dir (same for subfolders and worktrees) and the
+  // normalised ids of all its remotes. Cached 60 s; read-only.
+  async repoOf(machine, cwd) {
+    const k = `${machine ?? ""}\u0000${cwd}`;
+    const c = (this.repoIds ??= {})[k];
+    if (c && Date.now() - c.at < 60_000) return c.v;
+    const on = machine || null;
+    const [cd, rm] = await Promise.all([
+      sh("git", ["--no-optional-locks", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { on }),
+      sh("git", ["--no-optional-locks", "-C", cwd, "config", "--get-regexp", "^remote\\..*\\.url$"], { on }),
+    ]);
+    const v = cd.code !== 0 ? null : {
+      common: cd.stdout.trim(),
+      remotes: new Set(rm.stdout.split("\n").map((l) => l.replace(/^\S+\s+/, "")).filter(Boolean).map(remoteId)),
+    };
+    this.repoIds[k] = { at: Date.now(), v };
+    return v;
+  }
+
+  // The focused terminal's repository, the one REPO-SPIRIT shows (null: not a git repo).
+  async focusRepo() {
+    const key = this.focusKey();
+    if (!key) return null;
+    const [machine, cwd] = key.split("\u0000");
+    return this.repoOf(machine, cwd);
   }
 
   // PR links in the shown tab's terminals: each screen (plus MENTION_LINES of history on a
   // normal screen; full-screen apps are never scrolled) and, for a Claude session, its whole
   // transcript (found by the herdr.claude-session / herdr.profile labels; read-only grep).
-  async scanMentions() {
+  async scanMentions(scope) {
+    this.mentions = [];
+    if (!scope?.remotes.size) return; // nothing to match the links against
     const f = focused();
     const space = spaces().find((s) => s.id === f?.space) ?? spaces().find((s) => s.active);
     const tab = f?.tab ?? space?.tabs?.find((x) => x.active)?.id;
@@ -307,6 +350,8 @@ export default class Auspex extends View {
       this.jiraSite = site;
       try { localStorage.setItem("jira-site", site); } catch {}
     }
+    // Only links of this repository (a remote's host/owner/name); the rest are dropped before gh is asked.
+    for (const url of [...found.keys()]) if (!scope.remotes.has(prRepoId(url))) found.delete(url);
     // Details from gh for GitHub links (cached GH_TTL); other hosts show as plain links.
     await Promise.all([...found.keys()].filter((u) => u.includes("github.com/")).map(async (url) => {
       const c = this.urlCache[url];
@@ -325,7 +370,7 @@ export default class Auspex extends View {
   loadTab(cx) {
     if (this.tabBusy) return;
     this.tabBusy = true;
-    const sessions = this.tabSessions();
+    const allSessions = this.tabSessions();
     const tk = this.tabKey();
     // Another tab or workspace: hide the old tab's PRs behind the loading rite until the new ones are read.
     if (this.tabKeyNow !== null && tk !== this.tabKeyNow) { this.tabSwitch = Date.now(); cx.notify(); }
@@ -333,6 +378,14 @@ export default class Auspex extends View {
     cx.spawn(async (cx) => {
       try {
         this.tabAt = Date.now();
+        const scope = await this.focusRepo();
+        // Only the sessions in the focused repository (any folder or worktree of it, or a clone sharing a remote).
+        const same = await Promise.all(allSessions.map(async (x) => {
+          const r = scope && await this.repoOf(x.machine, x.cwd);
+          return Boolean(r) && (r.common === scope.common || [...r.remotes].some((u) => scope.remotes.has(u)));
+        }));
+        const sessions = allSessions.filter((_, i) => same[i]);
+        this.scope = !scope ? "not in a git repository" : !scope.remotes.size ? "this repository has no remote" : null;
         await Promise.all([...new Map(sessions.map((x) => [x.key, x])).values()].map(async (x) => {
           const c = this.prCache[x.key];
           if (c && Date.now() - c.at < GH_TTL) return;
@@ -353,7 +406,7 @@ export default class Auspex extends View {
         // PRs first, then branches without one.
         this.tabPrs = [...groups.values()].sort((a, b) => (b.pr ? 1 : 0) - (a.pr ? 1 : 0));
         if (!this.tabSwitch) cx.notify();
-        await this.scanMentions();
+        await this.scanMentions(this.scope ? null : scope);
       } finally {
         this.tabBusy = false;
         this.settleSwitch(cx, "tabSwitch");
@@ -823,11 +876,12 @@ export default class Auspex extends View {
     // ── PRs and CI
     body.child(heading("✠", "PULL-PETITIONS & CI", this.tabAt ? ago(this.tabAt) : ""));
     // The PR of every session in the shown tab, with its link.
-    body.child(div().text_size(10.5).text_color(t.dim).mb(4).child("THIS TAB'S SESSIONS"));
+    body.child(div().text_size(10.5).text_color(t.dim).mb(4).child("THIS REPO'S SESSIONS"));
     const tabSwitching = Boolean(this.tabSwitch) || (this.tabKeyNow !== null && this.tabKey() !== this.tabKeyNow);
     const tabPrs = tabSwitching ? [] : this.tabPrs, mentions = tabSwitching ? [] : this.mentions;
     if (!tabPrs.length && (this.tabBusy || tabSwitching)) body.child(div().py(2).child(this.rite(t, "noosphere")));
-    else if (!tabPrs.length) body.child(row("sessions", "no session on a git branch", t.dim));
+    else if (this.scope) body.child(row("sessions", `${this.scope}: no petitions to read`, t.dim));
+    else if (!tabPrs.length) body.child(row("sessions", "no session of this repo on a git branch", t.dim));
     for (const g of tabPrs) {
       const pr = g.pr, s = pr ? rollup(pr.statusCheckRollup) : null;
       const who = div().text_size(10.5).text_color(t.dim).truncate().child(`${g.sessions.join(", ")} · ${g.branch} · ${short(g.cwd)}`);
@@ -854,7 +908,7 @@ export default class Auspex extends View {
     }
     // PR links found in the text of this tab's terminals (newest first).
     if (mentions.length) {
-      body.child(div().text_size(10.5).text_color(t.dim).mt(12).mb(4).child("LINKED IN THIS TAB'S TERMINALS"));
+      body.child(div().text_size(10.5).text_color(t.dim).mt(12).mb(4).child("THIS REPO'S LINKED PETITIONS"));
       const stateTone = { OPEN: t.done, MERGED: t.ansi5 ?? t.accent, CLOSED: t.blocked };
       for (const m of mentions) {
         const pr = m.pr, s = pr ? rollup(pr.statusCheckRollup) : null;
