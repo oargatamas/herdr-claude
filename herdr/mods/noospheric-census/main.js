@@ -214,7 +214,7 @@ export default class Census extends View {
     for (const s of this.sessions[k.address] ?? [sid]) { const st = this.tally[s]; if (st) { sum = add(sum, st.sum); turns += st.turns; } }
     const argv = [...(k.argv ?? []), ...(k.foreground?.argv ?? [])].join(" ");
     const big = /\[1m\]/i.test(`${argv} ${now?.settings ?? ""} ${now?.model ?? ""}`) || (now?.ctx ?? 0) > SMALL;
-    return { sum, turns, ctx: now?.ctx ?? null, window: big ? BIG : SMALL, model: now?.model, missing: now?.missing, pending: !now };
+    return { sum, turns, ctx: now?.ctx ?? null, window: big ? BIG : SMALL, model: now?.model || now?.settings || "", missing: now?.missing, pending: !now };
   }
 
   setFilter(on, cx) {
@@ -337,6 +337,20 @@ export default class Census extends View {
     else run("terminal.peek", { terminal: k.address });
   }
 
+  // A model id in its short form: claude-opus-5-5 → "Opus 5.5", a [1m] suffix → "1M"; unknown ids trimmed.
+  modelName(id) {
+    if (!id) return "";
+    const big = /\[1m\]/i.test(id);
+    const bare = id.replace(/\[1m\]/i, "").trim().replace(/^claude-/, "").replace(/-\d{8}$/, "");
+    const m = bare.match(/^(opus|sonnet|haiku|fable)(?:-(\d+(?:-\d+)?))?$/i) ?? bare.match(/^(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable)$/i);
+    let name;
+    if (m) {
+      const fam = /^\d/.test(m[1]) ? m[2] : m[1], ver = (/^\d/.test(m[1]) ? m[1] : m[2] ?? "").replace("-", ".");
+      name = fam[0].toUpperCase() + fam.slice(1).toLowerCase() + (ver ? ` ${ver}` : "");
+    } else name = bare.length > 18 ? `${bare.slice(0, 17)}…` : bare;
+    return big ? `${name} 1M` : name;
+  }
+
   // A node card, one framed unit that keeps everything inside its border: a header plate (glyph,
   // name, address, status), the readings (context dial beside CTX and Σ) and a footer with the
   // token tithe bar across the card's width.
@@ -357,6 +371,7 @@ export default class Census extends View {
       tip += `\n  input ${fmt(r.sum[0])} · cache write ${fmt(r.sum[1])} · cache read ${fmt(r.sum[2])} · output ${fmt(r.sum[3])}`;
     }
     const tallied = r && !r.remote && !r.missing;
+    const model = r && !r.remote ? this.modelName(r.model) : "";
     const quiet = (text, color) => div().flex_1().min_h(0).px(10).flex().items_center().text_size(10).text_color(color).child(text);
     const row = (label, value, color, rest) => h_flex().gap(4).items_center().text_size(10.5)
       .child(div().w(26).flex_none().text_color(t.dim).child(label))
@@ -383,6 +398,7 @@ export default class Census extends View {
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(11.5).text_color(t.foreground).child(nameOf(k)))
           .child(div().truncate().text_size(9).text_color(t.dim).child(`${k.address} · ${whereOf(k)}`)))
+        .when(!!model, (el) => el.child(div().flex_none().px(5).py(1).border(1).border_color(t.border).text_size(8.5).text_color(t.dim).child(model.toUpperCase())))
         .child(this.status(t, rawStatus(k))))
       .child(body)
       .when(tallied, (el) => el.child(h_flex().h(14).flex_none().px(8).gap(6).items_center().border_t(1).border_color(t.border)
