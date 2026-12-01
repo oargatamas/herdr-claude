@@ -69,6 +69,9 @@ const skullTitle = (k) => k?.labels?.["servo-skull.title"] || null;
 const skullPurpose = (k) => k?.labels?.["servo-skull.purpose"] || null;
 const rawStatus = (k) => (typeof k.status === "object" ? k.status?.state : k.status) ?? "idle";
 
+// The NOOSPHERIC CENSUS window (its own mod), as its mod.json opens it for cmd-shift-c.
+const CENSUS = { mod: "noospheric-census", kind: "window", key: "noospheric-census", width: 0.82, height: 0.8 };
+
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
@@ -483,16 +486,27 @@ export default class Agents extends View {
             .child(h_flex().gap(5).items_center().text_size(11.5).font_medium().text_color(t.accent)
               .child(div().when(motion() && list.some((a) => a.status === "working"), (el) => el.loop("opacity", { from: 0.3, to: 1, period: 1400 })).child("☠"))
               .child("SERVITORS"))
-            .child(
-              div()
-                .id("ag-sort")
-                .text_size(11)
-                .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "servitors-mechanicus", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-                .tooltip(`Sort agents: ${sort.label}`)
-                .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
-            ),
+            .child(h_flex().gap(8).items_center()
+              .child(
+                div()
+                  .id("ag-census")
+                  .text_size(11)
+                  .text_color(t.dim)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(() => openOverlay(CENSUS))
+                  .tooltip("Noospheric census: every terminal's context and tokens, parent → child (cmd-shift-c)")
+                  .child(svg("mods/noospheric-census/census.svg").size(14)),
+              )
+              .child(
+                div()
+                  .id("ag-sort")
+                  .text_size(11)
+                  .text_color(t.dim)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(() => openOverlay({ mod: "servitors-mechanicus", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
+                  .tooltip(`Sort agents: ${sort.label}`)
+                  .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
+              )),
         ),
       )
       .when(list.length === 0 && unseen.length === 0 && !collapsed, (el) =>
