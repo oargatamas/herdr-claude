@@ -81,7 +81,7 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
   (stash / backup branch), reset to `origin/main`, `install.sh` run again.
 - **NOOSPHERIC CENSUS**: a floating window (drag it by its header; it opens where it was left) with every live
   terminal as a node of a graph, linked parent → child as hc records it (sub-agents, servo-skulls). Each Claude
-  terminal shows a cog dial of its context in use (the last turn's input + cache write + cache read, against 200k,
+  terminal shows its model (a small plate in the card's header: `OPUS 5.5`, `SONNET 5.5 1M`; the full id in the tooltip), a cog dial of its context in use (the last turn's input + cache write + cache read, against 200k,
   or 1M for a `[1m]` model or past 200k; green, amber from 50%, red from 80%), the tokens it spent since its terminal
   opened (sessions it saw replaced by a `/clear` included) and how they split (cache read, cache write, input, output); beside the graph, the
   TOKEN TITHE (tokens per servitor) and CONTEXT SATURATION charts, and totals on top. Other terminals appear without
