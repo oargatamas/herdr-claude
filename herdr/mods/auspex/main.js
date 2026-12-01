@@ -111,10 +111,14 @@ const WATCHER = "augment-watch\\.sh|litany-watch\\.sh";
 const repoFile = () => `${home()}/.local/share/herdr-claude/repo`;
 // AUGMENTATIONS todos: a markdown checklist anyone can also edit by hand.
 const DRAFT_KEY = "todo-draft";
-// shift-enter inscribes too. A bound key takes the key before the field sees it (the Textarea
-// binds shift-enter to a new line itself), and a deeper context wins over its own.
-const INSCRIBE_KEYS = [{ keystroke: "shift-enter", action: "auspex::InscribeTodo", context: "AuspexTodo > Input" }];
-let inscribeKeysBound = false; // the keymap is the app's: install once per load, not per view
+// shift-enter and cmd-enter (ctrl-enter) inscribe. The field binds all three itself (the Textarea
+// to a new line, cmd-enter as its secondary-enter) and a bound key is taken before any on_key_down,
+// so they are bound to our action in the "AuspexTodo > Input" context. Between two bindings at
+// the same depth the later one wins, and Herdr's keymap can be installed again after ours (a keys
+// reload), so the dialog binds them afresh each time it opens.
+const INSCRIBE_KEYS = ["shift-enter", "cmd-enter", "ctrl-enter"]
+  .map((keystroke) => ({ keystroke, action: "auspex::InscribeTodo", context: "AuspexTodo > Input" }));
+let inscribeKeysBound = false; // the sidebar binds once per load; the dialog on each opening
 const DRAFT_BREAK = " ⏎ ";
 const notesFile = () => `${home()}/.local/share/herdr-claude/todos.md`;
 const NOTES_HEAD = "# Herdr + Claude improvement notes\n\nSelf-improvement todos added from AUSPEX (AUGMENTATIONS). Edit freely: lines like `- [ ] text` are the todos; lines indented by two spaces below one continue it.\n\n";
@@ -499,9 +503,9 @@ export default class Auspex extends View {
   // ── AUGMENTATIONS: todo notes in notesFile(), shared by the sidebar and the dialog.
   initNotes(cx) {
     this.notesText = null;
-    // The sidebar has a one-line field (Enter adds); the dialog a multi-line box (cmd-enter adds,
-    // Enter starts a new line of the same todo).
-    if (!inscribeKeysBound) { cx.bind_keys(INSCRIBE_KEYS); inscribeKeysBound = true; }
+    // The sidebar has a one-line field (Enter adds); the dialog a multi-line box (shift-enter or
+    // cmd-enter adds, Enter starts a new line of the same todo).
+    if (this.notesDialog || !inscribeKeysBound) { cx.bind_keys(INSCRIBE_KEYS); inscribeKeysBound = true; }
     this.todoInput = this.notesDialog
       ? TextareaState.new({ placeholder: "New todo for the mods or Claude… (⇧↵ or ⌘↵ adds; Enter starts a new line)" })
       : InputState.new({ placeholder: "New todo for the mods or Claude… (Enter or ⇧↵ adds)" });
@@ -526,7 +530,9 @@ export default class Auspex extends View {
       setShared(DRAFT_KEY, d);
       try { localStorage.setItem(DRAFT_KEY, d); } catch {}
     });
-    if (!this.notesDialog) this.todoInput.on("submit", (_e, cx) => this.addTodo(cx));
+    // In the dialog the Textarea submits on Enter too (after its new line): only a shift- or
+    // cmd-enter that still reaches it adds, should the bound keys lose to its own.
+    this.todoInput.on("submit", (e, cx) => { if (!this.notesDialog || e?.shift || e?.secondary) this.addTodo(cx); });
     this.fab = null;
     if (checking()) return;
     this.loadNotes(cx);
@@ -661,7 +667,6 @@ export default class Auspex extends View {
       return v_flex().id(id).gap(4).key_context("AuspexTodo").on_action("auspex::InscribeTodo", (_e, cx) => this.addTodo(cx))
         .child(div().h(96).p(6).border(1).border_color(t.input).bg(t.background).cursor_text().text_size(12).text_color(t.foreground)
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.todoInput.focus(); })
-          .on_key_down((e, cx) => { if (e.keystroke === "cmd-enter" || e.keystroke === "ctrl-enter") { cx.stop_propagation(); this.addTodo(cx); } })
           .child(Textarea.new(this.todoInput).size_full()))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().text_size(10.5).text_color(t.dim).child("⇧↵ or ⌘↵ adds · Enter: a new line of the same todo"))
