@@ -12,10 +12,19 @@
 // (whole lines; an assistant message written as several lines counts once) and the tallies are
 // kept in shared state, so a reopened census carries on where it stopped. Polls only while open.
 // Read-only: it never writes a transcript or a terminal.
+//
+// Opening: what mod.open (and the SERVITORS icon) shows is only a launcher, an ordinary window of
+// 82% x 80% of the Herdr window that measures itself, opens the real window and closes. The real
+// one has frame "none": the mod draws its own frame and the window is as big as the mod says (a
+// frame-less window is sized by its content and centered), so the default size is the launcher's
+// measure, and a kept size is clamped to the Herdr window. Esc closes the window that has the
+// keyboard (focused when it opens and when it's pressed); its right edge, bottom edge and
+// bottom-right corner stretch it (Herdr anchors a window at its top left, so left and top can't),
+// the size kept in shared state (census.size, census.room: the launcher's measure).
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { terminals, panes, focused, theme, home, exec, hc, run, shared, setShared, props, closeOverlay, checking } from "herdr";
+import { terminals, panes, focused, theme, home, exec, hc, run, shared, setShared, props, openOverlay, closeOverlay, checking } from "herdr";
 
 const motion = () => shared("mechanicus.motion") !== false;
 const EVERY = 3000;
@@ -23,6 +32,8 @@ const EVERY = 3000;
 const W = 264, H = 112, GX = 64, GY = 16, PAD = 22;
 const CONFIG = { company: ".claude", personal: ".claude-personal" };
 const SMALL = 200000, BIG = 1000000;
+// Window size: its shared key, the limits of a drag, the grip thickness and the margin that catches the moves.
+const SIZE = "census.size", ROOM = "census.room", OPEN = "census.open", MIN_W = 560, MIN_H = 340, GRIP = 6, CATCH = 240;
 
 // tally <config dir> <session> <offset> <since ISO> [...]: one JSON line per session with what the
 // transcript gained after <offset>: the turns' token sums (only turns at or after <since> count),
@@ -82,6 +93,16 @@ function nameOf(k) {
 }
 const whereOf = (k) => k.where || k.labels?.where || (k.cwd ?? "").replace(home(), "~");
 
+// The window's size on opening: the launcher's measure (82% x 80% of the Herdr window) by default;
+// a kept size may not outgrow the Herdr window (room / 0.82 x room / 0.8).
+function startSize() {
+  const room = shared(ROOM) ?? { w: 1200, h: 700 }, kept = shared(SIZE);
+  const fit = (v, min, max) => Math.round(Math.max(Math.min(min, max), Math.min(v, max)));
+  return kept?.w > 0 && kept?.h > 0
+    ? { w: fit(kept.w, MIN_W, room.w / 0.82), h: fit(kept.h, MIN_H, room.h / 0.8) }
+    : { w: room.w, h: room.h };
+}
+
 export default class Census extends View {
   init(_props, cx) {
     // Kept across openings: per session its tally; per terminal its sessions and when it opened.
@@ -90,15 +111,29 @@ export default class Census extends View {
     this.sessions = keep("census.sessions");
     this.born = keep("census.born");
     try { this.servitorsOnly = localStorage.getItem("servitorsOnly") === "1"; } catch { this.servitorsOnly = false; }
+    this.launcher = !props()?.doc;
+    if (this.launcher) return;
+    this.size = startSize();
+    this.drag = null; // while resizing: { edge: "e" | "s" | "se", x, y, w, h } at the press
+    this.handle = cx.focus_handle();
     this.busy = false;
     this.read = null; // when the last reading finished
     this.error = null;
     if (checking()) return;
+    cx.timer.after(200, () => this.handle.focus());
     this.poll(cx);
     cx.timer.every(EVERY, (cx) => this.poll(cx));
   }
 
+  // The window's beat, for the launcher to tell it is open; its goodbye when it closes.
+  beat() {
+    const id = props()?.overlay;
+    if (id) setShared(OPEN, { id, at: Date.now() });
+  }
+  close() { setShared(OPEN, null); }
+
   poll(cx) {
+    this.beat();
     if (this.busy) return;
     this.busy = true;
     cx.spawn(async (cx) => {
@@ -185,6 +220,54 @@ export default class Census extends View {
   setFilter(on, cx) {
     this.servitorsOnly = on;
     try { localStorage.setItem("servitorsOnly", on ? "1" : "0"); } catch {}
+    cx.notify();
+  }
+
+  // The launcher: once laid out, its size is the default window size; then the real window, centered.
+  launch(size, cx) {
+    if (this.launched || checking()) return;
+    this.launched = true;
+    if (size?.width > 0 && size?.height > 0) setShared(ROOM, { w: Math.round(size.width), h: Math.round(size.height) });
+    cx.spawn(async () => {
+      // Open already (its beat is fresh): the launcher closes it, so mod.open toggles as it does for any mod.
+      const open = shared(OPEN);
+      if (open?.id && Date.now() - open.at < 2 * EVERY + 1000) {
+        closeOverlay(open.id);
+        setShared(OPEN, null);
+        closeOverlay(props().overlay);
+        return;
+      }
+      // Centered in the Herdr window, whose size follows from the launcher's.
+      const room = shared(ROOM), sz = startSize();
+      const at = { x: Math.max(0, Math.round((room.w / 0.82 - sz.w) / 2)), y: Math.max(0, Math.round((room.h / 0.8 - sz.h) / 2)) };
+      const id = openOverlay({ mod: "noospheric-census", kind: "window", frame: "none", key: "noospheric-census-window", at, props: { doc: true } });
+      setShared(OPEN, { id, at: Date.now() });
+      closeOverlay(props().overlay);
+    });
+  }
+
+  // Resizing. A press on a grip starts it (and isn't a window drag); while it lasts, the window grows
+  // a transparent margin and a layer over everything, so the moves and the release reach this mod
+  // even when the pointer runs ahead of the edge or crosses the graph.
+  grab(edge, e, cx) {
+    cx.stop_propagation();
+    this.handle.focus();
+    this.drag = { edge, x: e.position.x, y: e.position.y, w: this.size.w, h: this.size.h };
+    cx.notify();
+  }
+  stretch(e, cx) {
+    const d = this.drag;
+    if (!d) return;
+    const w = d.edge === "s" ? d.w : Math.max(MIN_W, Math.round(d.w + e.position.x - d.x));
+    const h = d.edge === "e" ? d.h : Math.max(MIN_H, Math.round(d.h + e.position.y - d.y));
+    if (w === this.size.w && h === this.size.h) return;
+    this.size = { w, h };
+    cx.notify();
+  }
+  release(cx) {
+    if (!this.drag) return;
+    this.drag = null;
+    setShared(SIZE, this.size);
     cx.notify();
   }
 
@@ -354,8 +437,10 @@ export default class Census extends View {
   }
 
   render(cx) {
+    if (this.launcher) return div().id("census-launcher").size_full().on_size_change((size, cx) => this.launch(size, cx));
     const t = theme();
-    const stop = (_e, cx) => cx.stop_propagation(); // controls and the graph don't drag the window
+    // Controls and the graph don't drag the window; pressing them still gives it the keyboard.
+    const stop = (_e, cx) => { cx.stop_propagation(); this.handle.focus(); };
     const live = terminals().filter((k) => k.state === "live");
     const byAddr = new Map(live.map((k) => [k.address, k]));
     const kids = new Map();
@@ -415,7 +500,13 @@ export default class Census extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => action(cx)).child(label);
     const note = this.error ? `the rite faltered: ${this.error}` : this.read ? `augury ${Math.max(0, Math.round((Date.now() - this.read) / 1000))}s ago` : "consulting the data-stacks…";
 
-    return v_flex().size_full().bg(t.canvas).border(1).border_color(t.accent)
+    const { w, h } = this.size;
+    const d = this.drag;
+    const card = v_flex().id("census").w(w).h(h)
+      .bg(t.canvas).border(1).border_color(t.accent)
+      .track_focus(this.handle)
+      .on_mouse_down("left", () => this.handle.focus())
+      .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); this.close(); closeOverlay(props()?.overlay); } })
       .child(h_flex().h(36).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.input).bg(t.chrome)
         .text_size(12).text_color(t.accent)
         .child(svg("mods/chrome-mechanicus/gear.svg").size(13).flex_none().when(motion(), (el) => el.spin(9000)))
@@ -428,8 +519,8 @@ export default class Census extends View {
           .child(toggle("filter-all", "ALL TERMINALS", !this.servitorsOnly, (cx) => this.setFilter(false, cx)))
           .child(toggle("filter-servitors", "SERVITORS", this.servitorsOnly, (cx) => this.setFilter(true, cx))))
         .child(div().id("close-census").px(6).cursor_pointer().text_color(t.dim)
-          .hover((el) => el.text_color(t.foreground)).tooltip("Close the census")
-          .on_mouse_down("left", stop).on_click(() => closeOverlay(props()?.overlay))
+          .hover((el) => el.text_color(t.foreground)).tooltip("Close the census (Esc)")
+          .on_mouse_down("left", stop).on_click(() => { this.close(); closeOverlay(props()?.overlay); })
           .child(svg("mods/chrome-mechanicus/x.svg").size(13))))
       .child(h_flex().flex_none().px(14).py(10).gap(10).items_center().border_b(1).border_color(t.border)
         .child(tile("TERMINALS", String(g.nodes.length)))
@@ -451,5 +542,22 @@ export default class Census extends View {
             .child(titheChart)
             .child(section("CONTEXT SATURATION"))
             .child(saturation))));
+    // The grips: a strip just outside the right and bottom edges (over the border) and the corner,
+    // marked with a brass bracket.
+    const grip = (id, edge, el) => el.id(id).absolute().on_mouse_down("left", (e, cx) => this.grab(edge, e, cx));
+    const cursor = (el, edge) => (edge === "e" ? el.cursor_ew_resize() : edge === "s" ? el.cursor_ns_resize() : el.cursor_nwse_resize());
+    return div().id("census-frame").relative().pr(GRIP).pb(GRIP)
+      .when(d, (el) => el.pr(CATCH).pb(CATCH))
+      .child(card)
+      .child(grip("grip-e", "e", div().left(w - 2).top(0).w(GRIP + 2).h(h - 12).cursor_ew_resize()))
+      .child(grip("grip-s", "s", div().left(0).top(h - 2).w(w - 12).h(GRIP + 2).cursor_ns_resize()))
+      .child(grip("grip-se", "se", div().left(w - 12).top(h - 12).size(12 + GRIP).cursor_nwse_resize())
+        .child(div().absolute().left(1).top(1).size(9).border_r(2).border_b(2).border_color(d ? t.accent : t.dim)))
+      // While resizing: one layer over the window and its margin takes every move and the release.
+      .when(d, (el) => el.child(cursor(div().id("resize-catch").absolute().left(0).top(0).size_full(), d.edge)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_move((e, cx) => this.stretch(e, cx))
+        .on_mouse_up("left", (_e, cx) => this.release(cx))
+        .on_hover((over, cx) => { if (!over) this.release(cx); })));
   }
 }
