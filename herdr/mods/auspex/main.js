@@ -219,8 +219,9 @@ export default class Auspex extends View {
       });
       return;
     }
-    // Opened as the todo dialog: { notes: true }.
-    if (props()?.notes) {
+    // Opened as the todo dialog: { notes: true }, or by cmd-shift-a (mod.open: only props.overlay).
+    // The sidebar copy is a layout block, with no overlay, so it stays AUSPEX.
+    if (props()?.notes || (props()?.overlay && !props()?.cwd)) {
       this.notesDialog = true;
       this.initNotes(cx);
       return;
@@ -958,7 +959,7 @@ export default class Auspex extends View {
         .child(fabBtn)
         .when(Boolean(fab) && !elsewhere, (el) => el.child(waiting ? fabStop : fabEye))
         .child(div().id("notes-expand").flex_none().p(1).cursor_pointer().text_color(t.dim)
-          .hover((el) => el.text_color(t.accent).bg(t.hover)).tooltip("Show all notes")
+          .hover((el) => el.text_color(t.accent).bg(t.hover)).tooltip("Show all notes (⌘⇧A)")
           .on_click((_e, cx) => { cx.stop_propagation(); this.openNotes(); })
           .child(svg("mods/chrome-mechanicus/panel-right.svg").size(12))));
       body.child(this.todoField(t, "todo-field"));
