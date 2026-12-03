@@ -56,6 +56,7 @@ export default class ClaudeSpace extends View {
     this.states = {}; // machine -> hc's state ("connected", "needs_login", ...)
     this.homes = {}; // machine -> its $HOME, for "~/..." typed there
     this.name = "";
+    this.done = false; // submit() ran: the space is on its way
     this.input = InputState.new({ value: "", placeholder: "Workspace name" });
     this.input.on("change", (_e, cx) => { this.name = this.input.value(); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.submit(cx));
@@ -168,7 +169,12 @@ export default class ClaudeSpace extends View {
     return v.startsWith("~/") && h ? h.replace(/\/$/, "") + v.slice(1) : v;
   }
 
+  // One Enter reaches submit() twice: the Input's own Enter emits "submit" and, a single-line
+  // Input letting the key go on up, the dialog's bound claude_space::Enter calls it as well. The
+  // first one creates the space; the rest find the dialog already done.
   submit() {
+    if (this.done) return;
+    this.done = true;
     const profile = PROFILES.find((p) => p.id === this.profile);
     try {
       localStorage.setItem("profile", this.profile);
