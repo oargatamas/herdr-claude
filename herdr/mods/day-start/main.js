@@ -14,6 +14,12 @@
 // write that file. Without it the dashboard works on GitHub alone. Titles only, never bodies: PR and
 // ticket content can hold customer data. Read-only: gh and git are only asked questions.
 //
+// One more widget, THE AUGMENTORIUM, shows the wh:augment rite's work from files and Herdr alone (no gh):
+// whether the augmentor's space runs or waits for you, each servo-skull and its state, the notes still
+// open (todos.md less augment-claimed / augment-skipped) and the commits on the augment branch awaiting
+// the petition. It is re-read every few seconds; a click shows the space or the skull's pane, or opens
+// the AUGMENTATIONS notes. It joins the NEXT RITE pick only while something there waits for you.
+//
 // While gh answers, the Rite of Augury plays: the cog-and-skull emblem turning, incense rising,
 // binharic cant scrolling and each stage of the rite ticked off; later readings keep the last
 // dashboard (kept in shared state) under a scanner sweep. Re-reads every 10 minutes while open.
@@ -25,7 +31,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { focused, spaces, theme, home, exec, run, shared, setShared, props, openOverlay, closeOverlay, readTextFile, window, checking } from "herdr";
+import { focused, spaces, terminals, theme, home, exec, run, shared, setShared, props, openOverlay, closeOverlay, readTextFile, window, checking } from "herdr";
 
 const motion = () => shared("mechanicus.motion") !== false;
 const DATA = "daystart.data", SIZE = "daystart.size", ROOM = "daystart.room", OPEN = "daystart.open";
@@ -38,6 +44,14 @@ const EVERY = 600_000;          // gh again
 const STALE_DAYS = 21;          // older authored PRs are stale and not health-checked
 const DAY = 86_400_000;
 const FILE = () => `${home()}/.local/share/herdr-claude/day-start.json`;
+// The AUGMENTORIUM's files (the wh:augment skill's state, read only): the notes, which are taken or
+// skipped, the servo-skulls at work, the augment branch and its worktree.
+const AUG = () => `${home()}/.local/share/herdr-claude/`;
+const AUGMENT_SPACE = "AUGMENTORIUM";   // as AUSPEX's AUGMENT toggle names its space
+const WATCHER = "augment-watch\\.sh|litany-watch\\.sh";
+const AUG_BEAT = 5000;          // the augmentorium's files (and the live space) are looked at this often
+const AUG_GIT = 20_000;         // the augment branch's commits and the watcher outside the space, less often
+const AUG_NOTES = 6;            // open notes shown; the rest are counted
 
 // One authored PR's health, cut down by gh's --jq: names and logins only, no comment text.
 const HEALTH_JQ = `{
@@ -59,9 +73,11 @@ const GROUPS = [
   { id: "tickets", name: "UNWRITTEN PETITIONS", plain: "tickets with no PR", tone: "accent", glyph: "◈" },
   { id: "stale", name: "DORMANT DATA-STACKS", plain: `stale: untouched ${STALE_DAYS}+ days`, tone: "dim", glyph: "☍", cap: 10 },
   { id: "reviews", name: "JUDGEMENTS OWED", plain: "reviews waiting on you", tone: "muted", glyph: "⚖", cap: 10 },
+  { id: "augment", name: "THE AUGMENTORIUM", plain: "augmentor: skulls, notes, commits", tone: "accent", glyph: "⚙", cap: 4 + AUG_NOTES },
 ];
 // Which group the NEXT RITE comes from, in this order (unblocking others before new work).
-const NEXT = ["fix", "ready", "reviews", "tickets", "waiting"];
+// The augmentorium joins only while it waits for you (see augmentNext).
+const NEXT = ["fix", "ready", "reviews", "augment", "tickets", "waiting"];
 
 // The Rite of Augury's stages, with the litanies shown while each one runs.
 const STAGES = [
@@ -192,6 +208,7 @@ export default class DayStart extends View {
     const kept = shared(DATA);
     this.data = kept && typeof kept === "object" && !Array.isArray(kept) ? kept : null;
     this.tickets = { missing: true };
+    this.aug = { notes: [], skulls: [], commits: [], branch: null, elsewhere: false };
     this.size = startSize();
     this.drag = null; // while resizing: { edge: "e" | "s" | "se", x, y, w, h } at the press
     this.handle = cx.focus_handle();
@@ -205,8 +222,10 @@ export default class DayStart extends View {
     cx.timer.after(200, () => this.handle.focus());
     this.beat();
     this.readTickets(cx);
+    this.readAugment(cx);
     this.refresh(cx);
     cx.timer.every(BEAT, () => this.beat());
+    cx.timer.every(AUG_BEAT, (cx) => this.readAugment(cx));
     cx.timer.every(TICK, (cx) => this.readTickets(cx));
     cx.timer.every(EVERY, (cx) => { if (window()?.visible !== false) this.refresh(cx); });
   }
@@ -228,6 +247,79 @@ export default class DayStart extends View {
       this.stages.tickets = this.tickets.missing || this.tickets.broken ? "fail" : "done";
       cx.notify();
     });
+  }
+
+  // The augmentorium's work, from files (and, rarely, git log in the augment worktree and pgrep): the
+  // open notes, the skulls at work, the commits waiting for the petition. The space and the skulls'
+  // state are read live from Herdr in augmentItems().
+  readAugment(cx) {
+    if (this.augBusy) return;
+    this.augBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const D = AUG(), read = (f) => readTextFile(D + f).catch(() => null);
+        const [todos, claimed, skipped, skulls, branch] = await Promise.all(["todos.md", "augment-claimed", "augment-skipped", "augment-skulls", "augment-branch"].map(read));
+        const taken = new Set([...(claimed ?? "").split("\n"), ...(skipped ?? "").split("\n")].filter(Boolean));
+        const notes = [];
+        for (const l of (todos ?? "").split("\n")) {
+          const m = l.match(/^\s*[-*] \[ \] (.*)$/);
+          if (m && !taken.has(m[1])) notes.push(m[1]);
+        }
+        const mine = (skulls ?? "").split("\n").filter(Boolean).map((l) => {
+          const [id, terminal, pane, ...note] = l.split("\t");
+          return { id, terminal, pane, note: note.join("\t") };
+        });
+        const next = { ...this.aug, notes, skulls: mine, branch: branch?.trim() || null };
+        if (Date.now() - (this.augGitAt ?? 0) > AUG_GIT || next.branch !== this.aug.branch) {
+          this.augGitAt = Date.now();
+          next.commits = [];
+          if (next.branch) {
+            const r = await sh("git", ["log", "--format=%h %s", "origin/main..HEAD"], { cwd: `${D}augment` });
+            if (r.code === 0) next.commits = r.stdout.split("\n").filter(Boolean);
+          }
+          next.elsewhere = !spaces().some((s) => s.named && s.name === AUGMENT_SPACE) && (await sh("pgrep", ["-f", WATCHER])).code === 0;
+        }
+        if (JSON.stringify(next) !== JSON.stringify(this.aug)) this.aug = next;
+      } finally {
+        this.augBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // The AUGMENTORIUM widget's lines: the augmentor, each skull, the commits awaiting the petition,
+  // the open notes. A click shows the space / the skull's pane, or opens the AUGMENTATIONS notes.
+  augmentItems() {
+    const a = this.aug, out = [];
+    const sp = spaces().find((s) => s.named && s.name === AUGMENT_SPACE);
+    const waits = (st) => st === "blocked";
+    const show = () => { if (sp) run("space.select", { id: sp.id }); };
+    if (sp) {
+      const w = waits(sp.status);
+      out.push({ ref: "AUGMENTOR", title: `the ${AUGMENT_SPACE} ${w ? "waits for thee" : "watches the notes"}`, fact: w ? "a question awaits: click to show it" : "working", tone: w ? "blocked" : "working", act: show, hint: "Show the AUGMENTORIUM" });
+    } else if (a.elsewhere) {
+      out.push({ ref: "AUGMENTOR", title: "a watcher runs outside the AUGMENTORIUM", fact: "another session augments", tone: "working" });
+    } else {
+      out.push({ ref: "AUGMENTOR", title: "slumbers: no augmentor runs", fact: "AUGMENT in AUSPEX starts it", tone: "dim" });
+    }
+    for (const k of a.skulls) {
+      const term = terminals().find((x) => x.address === k.terminal);
+      const raw = term ? (typeof term.status === "object" ? term.status?.state : term.status) ?? "idle" : null;
+      const w = waits(raw);
+      out.push({ ref: `skull ${k.id.slice(-4)}`, title: k.note, tone: !term ? "dim" : w ? "blocked" : raw === "working" ? "working" : "muted",
+        fact: !term ? "no longer in the noosphere" : w ? "waits for thee" : raw === "working" ? "at work" : raw,
+        act: term ? () => { show(); run("pane.focus", k.pane ? { pane: k.pane } : { terminal: k.terminal }); } : null, hint: "Show the skull's pane" });
+    }
+    if (a.commits.length) {
+      out.push({ ref: "PETITION", title: `${a.commits.length} note${a.commits.length > 1 ? "s" : ""} await the petition`, fact: "wh:petition publishes them", tone: "done",
+        detail: a.commits.slice(0, 12).join("\n") });
+    }
+    for (const n of a.notes) out.push({ ref: "note", title: n, fact: "awaits a skull", tone: "muted", act: () => this.openNotes(), hint: "Open the AUGMENTATIONS notes" });
+    return out;
+  }
+
+  openNotes() {
+    openOverlay({ mod: "auspex", kind: "dialog", width: 760, height: 0.7, props: { notes: true } });
   }
 
   // The Rite of Augury: gh asked in stages; the dashboard is replaced once all have answered.
@@ -426,9 +518,9 @@ export default class DayStart extends View {
   widget(t, grp, items, stop) {
     const c = this.tone(t, grp.tone);
     const row = (it, i) => h_flex().id(`it-${grp.id}-${i}`).h(22).flex_none().px(10).gap(8).items_center()
-      .when(!!it.url, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(it.url)))
+      .when(!!(it.url || it.act), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => (it.act ? it.act() : this.open(it.url))))
       .on_mouse_down("left", stop)
-      .tooltip([`${it.repo ? `${it.repo} · ` : ""}${it.ref}`, it.title, it.fact, it.url ? `Open ${it.url}` : null].filter(Boolean).join("\n"))
+      .tooltip([`${it.repo ? `${it.repo} · ` : ""}${it.ref}`, it.title, it.fact, it.detail, it.act ? it.hint : null, it.url ? `Open ${it.url}` : null].filter(Boolean).join("\n"))
       .child(div().size(6).flex_none().bg(this.tone(t, it.tone)))
       .child(div().flex_none().text_size(10.5).text_color(t.muted).child(it.ref))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground).child(it.title))
@@ -481,6 +573,7 @@ export default class DayStart extends View {
     const { w, h } = this.size;
     const d = this.drag;
     const groups = sortOut(this.data, this.tickets);
+    groups.augment = this.augmentItems();
 
     const button = (id, label, tip, action, opts = {}) => div().id(id).px(8).h(22).flex().flex_none().items_center().gap(5).text_size(10.5)
       .border(1).border_color(opts.strong ? t.accent : t.input).text_color(opts.off ? t.dim : opts.strong ? t.accent : t.muted)
@@ -510,8 +603,9 @@ export default class DayStart extends View {
     if (!this.data) body = this.rite(t);
     else {
       // NEXT RITE: the first item of the most pressing group.
-      const nextGroup = NEXT.find((id) => groups[id].length);
-      const next = nextGroup ? groups[nextGroup][0] : null;
+      // The augmentorium only counts when the augmentor or a skull waits for you (amber).
+      const nextGroup = NEXT.find((id) => (id === "augment" ? groups.augment.some((x) => x.tone === "blocked") : groups[id].length));
+      const next = nextGroup === "augment" ? groups.augment.find((x) => x.tone === "blocked") : nextGroup ? groups[nextGroup][0] : null;
       const tile = (grp) => {
         const n = groups[grp.id].length, c = n ? this.tone(t, grp.tone) : t.dim;
         return v_flex().px(10).py(5).gap(1).border(1).border_color(n ? t.input : t.border).bg(t.chrome).min_w(74).flex_none()
@@ -521,7 +615,7 @@ export default class DayStart extends View {
       };
       const nextBox = h_flex().id("next-rite").flex_1().min_w(160).h_full().px(12).gap(10).items_center().border(1)
         .border_color(next ? this.tone(t, next.tone) : t.border).bg(t.popover)
-        .when(!!next?.url, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(next.url)))
+        .when(!!(next?.url || next?.act), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => (next.act ? next.act() : this.open(next.url))))
         .on_mouse_down("left", stop)
         .child(div().flex_none().text_size(10).text_color(t.accent).child("NEXT RITE"))
         .child(next
