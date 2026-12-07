@@ -1,6 +1,7 @@
 #!/bin/bash
 # The Exterminatus: survey what lies unused on this machine (git worktrees, containers, test
-# databases, ssh links, orphaned processes) and purge only what the person has sanctioned.
+# databases, ssh links, orphaned processes, /background-dev and /qa-switch leftovers) and purge
+# only what the person has sanctioned.
 # The survey commands only read; the purge commands each act on one thing the person confirmed
 # and check again, right before acting, that it is not in use.
 #
@@ -13,6 +14,10 @@
 #   exterminatus.sh ssh                         ssh control sockets and detached ssh processes
 #   exterminatus.sh processes                   orphaned dev processes (language servers, dev
 #                                               servers, MCP servers, Claude leftovers, daemons)
+#   exterminatus.sh leftovers [<root>...]       what the /background-dev and /qa-switch commands
+#                                               leave (repos with .claude/commands/background-dev.md
+#                                               or qa-switch.md): wt-specs-* containers, mc_test_*
+#                                               databases, /tmp/wt-specs.sh, qa-switch state and stashes
 #
 #   exterminatus.sh purge worktree <path> [--force] [--delete-branch]
 #        git worktree remove; the branch is kept unless --delete-branch (git branch -d: only
@@ -23,6 +28,11 @@
 #   exterminatus.sh purge prune <repo>          git worktree prune (forget worktrees whose folder is gone)
 #   exterminatus.sh purge pid <pid>... [--kill] SIGTERM (then SIGKILL with --kill) to processes not
 #                                               belonging to a live hc terminal or herdr-core
+#   exterminatus.sh purge specs-container <name> docker rm -f a wt-specs-* container whose worktree
+#                                               is gone or not in use
+#   exterminatus.sh purge specs-db <repo> <db>  drop a mc_test_* database (and its _mv companion) on
+#                                               <repo>'s compose mysql when its worktree is gone or
+#                                               not in use, and the worktree's db-prepared sentinel
 #
 # <root>: where to look for repositories (default: those of ~/Projects ~/projects ~/src ~/code
 # ~/dev ~/work ~/repos ~/git ~/Developer ~/workspace that exist), searched 4 levels deep.
@@ -121,6 +131,16 @@ find_repos() {
     while read -r r; do printf '%s\t%s\n' "$(inode "$r/.git")" "$r"; done | awk -F'\t' '!seen[$1]++ {print $2}'
 }
 
+# The main clones under <root>... (or the default roots), found once into $TMP/repos.
+repos() {
+  [ -f "$TMP/repos" ] && return 0
+  local roots=("$@") line
+  [ ${#roots[@]} -gt 0 ] || while read -r line; do roots+=("$line"); done < <(default_roots |
+    while read -r r; do printf '%s\t%s\n' "$(inode "$r")" "$r"; done | awk -F'\t' '!seen[$1]++ {print $2}')
+  [ ${#roots[@]} -gt 0 ] || return 1
+  find_repos "${roots[@]}" >"$TMP/repos"
+}
+
 worktree_row() {  # <repo> <path> <branch-ref or ""> <detached 0/1> <prunable 0/1>
   local repo=$1 wt=$2 ref=$3 det=$4 prunable=$5 branch why size age dirty unpushed lost gd
   branch=${ref#refs/heads/}; [ "$det" = 1 ] && branch="(detached)"
@@ -149,10 +169,8 @@ worktree_row() {  # <repo> <path> <branch-ref or ""> <detached 0/1> <prunable 0/
 
 cmd_worktrees() {
   sanctify
-  local roots=("$@") repo line path ref det prunable
-  [ ${#roots[@]} -gt 0 ] || while read -r line; do roots+=("$line"); done < <(default_roots |
-    while read -r r; do printf '%s\t%s\n' "$(inode "$r")" "$r"; done | awk -F'\t' '!seen[$1]++ {print $2}')
-  [ ${#roots[@]} -gt 0 ] || { echo "# skipped: no folder to search (pass <root>)"; return; }
+  local repo line path ref det prunable
+  repos "$@" || { echo "# skipped: no folder to search (pass <root>)"; return; }
   echo -e "path\trepo\tbranch\tsize_mb\tage_days\tuncommitted\tunpushed\ton_no_branch\tstate\twhy"
   : >"$TMP/known"
   while read -r repo; do
@@ -184,7 +202,7 @@ cmd_worktrees() {
           "$([ -n "$why" ] && echo "IN USE" || echo orphan-folder)" "${why:-not a git worktree any more: leftover folder}"
       done
     fi
-  done < <(find_repos "${roots[@]}")
+  done <"$TMP/repos"
 }
 
 # ── Containers ───────────────────────────────────────────────────────────────────────────────
@@ -334,6 +352,133 @@ cmd_processes() {
   done | sort -t$'\t' -k3,3nr
 }
 
+# ── /background-dev and /qa-switch leftovers ─────────────────────────────────────────────────
+# A repo that ships .claude/commands/background-dev.md runs specs per worktree through
+# /tmp/wt-specs.sh: a container wt-specs-<slug> (the worktree mounted at /src) and a database
+# mc_test_<slug> (+ mc_test_<slug>_mv) on the compose project's shared mysql. Its "down" removes
+# the container only, so the databases outlive their worktrees. /qa-switch (qa-switch.md) detaches
+# the main checkout at a worktree's branch, stashes its work as "qa-switch:<branch>" and records
+# <main>/tmp/.qa-switch-state until "/qa-switch back": those are only ever reported.
+SPECS_CONTAINER=wt-specs-
+SPECS_DB=mc_test_
+specs_slug() { local s; s=$(basename "$1" | tr -c 'a-zA-Z0-9_.-' '-'); echo "${s%-}"; }
+specs_db() { local d; d="$SPECS_DB$(specs_slug "$1" | sed 's/[^a-zA-Z0-9_]/_/g')"; echo "${d%_}"; }
+env_of() { awk -F= -v k="$2" '$1 == k {sub(/^[^=]*=/, ""); gsub(/^["'\'']|["'\'']$/, ""); v = $0} END {print v}' "$1/.env" 2>/dev/null; }
+# The running mysql container of <repo>'s compose project (COMPOSE_PROJECT_NAME, default mc).
+specs_mysql() {
+  local proj; proj=$(env_of "$1" COMPOSE_PROJECT_NAME); proj=${proj:-mc}
+  docker ps -q --filter "label=com.docker.compose.project=$proj" --filter label=com.docker.compose.service=mysql 2>/dev/null | head -1
+}
+specs_sql() {  # <repo> <mysql container> <sql>: as the repo's MYSQL_USER, inside the container
+  local user pass; user=$(env_of "$1" MYSQL_USER); pass=$(env_of "$1" MYSQL_PASS)
+  docker exec ${pass:+-e MYSQL_PWD="$pass"} "$2" mysql -u"${user:-root}" -N -B -e "$3" 2>/dev/null
+}
+# $TMP/specs-wt: "dbname<TAB>path<TAB>state" for every worktree (and .claude/worktrees folder) of
+# a background-dev repo; state is "IN USE (why)" or "unused".
+specs_worktrees() {
+  local repo=$1 p why
+  { git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
+    for p in "$repo"/.claude/worktrees/*/; do [ -d "$p" ] && echo "${p%/}"; done; } | awk '!seen[$0]++' |
+  while IFS= read -r p; do
+    [ -d "$p" ] || continue
+    why=$(in_use "$p")
+    printf '%s\t%s\t%s\n' "$(specs_db "$p")" "$p" "$([ -n "$why" ] && echo "IN USE ($why)" || echo unused)"
+  done
+}
+
+cmd_leftovers() {
+  sanctify
+  repos "$@" || { echo "# skipped: no folder to search (pass <root>)"; return; }
+  : >"$TMP/bgdev"; : >"$TMP/qasw"
+  local repo
+  while read -r repo; do
+    [ -f "$repo/.claude/commands/background-dev.md" ] && echo "$repo" >>"$TMP/bgdev"
+    [ -f "$repo/.claude/commands/qa-switch.md" ] && echo "$repo" >>"$TMP/qasw"
+  done <"$TMP/repos"
+  if [ ! -s "$TMP/bgdev" ] && [ ! -s "$TMP/qasw" ]; then
+    echo "# skipped: no repository with .claude/commands/background-dev.md or qa-switch.md"; return
+  fi
+  echo -e "kind\tname\trepo\tworktree\tsize\tage_days\tstate\twhy"
+  local docker_up=0
+  command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_up=1
+  : >"$TMP/specs-wt"
+  while read -r repo; do specs_worktrees "$repo" | awk -v r="$repo" '{print $0 "\t" r}' >>"$TMP/specs-wt"; done <"$TMP/bgdev"
+  local name state status size src why use n=0 created
+  if [ "$docker_up" = 1 ] && [ -s "$TMP/bgdev" ]; then
+    # Specs containers: their worktree is the folder mounted at /src.
+    docker ps -a -s --filter "name=^$SPECS_CONTAINER" --format '{{.Names}}\t{{.State}}\t{{.Size}}\t{{.CreatedAt}}' 2>/dev/null |
+    while IFS=$'\t' read -r name status size created; do
+      src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null)
+      repo=$(awk -F'\t' -v p="$src" '$2 == p {print $4; exit}' "$TMP/specs-wt")
+      if [ -z "$src" ] || [ ! -d "$src" ]; then state=candidate; why="its worktree is gone"
+      elif use=$(in_use "$src"); [ -n "$use" ]; then state="IN USE"; why="its worktree is in use ($use)"
+      else state=candidate; why="its worktree is not in use"; fi
+      printf 'specs-container\t%s\t%s\t%s\t%s\t%s\t%s\t%s; %s\n' "$name" "${repo:--}" "${src:--}" "${size%% (*}" \
+        "$(days_since "$(date -j -f '%Y-%m-%d %H:%M:%S' "${created:0:19}" +%s 2>/dev/null || date -d "${created:0:19}" +%s 2>/dev/null)")" "$state" "$why" "$status"
+    done
+    # Specs databases on each repo's compose mysql.
+    local my db base sz wt
+    while read -r repo; do
+      my=$(specs_mysql "$repo")
+      if [ -z "$my" ]; then echo "# skipped: the compose mysql of $repo isn't running (its specs databases can't be listed)"; continue; fi
+      echo "# mysql of $repo: container $(docker ps --filter "id=$my" --format '{{.Names}}')"
+      specs_sql "$repo" "$my" "select s.schema_name, coalesce(round(sum(t.data_length + t.index_length) / 1048576), 0)
+        from information_schema.schemata s left join information_schema.tables t on t.table_schema = s.schema_name
+        where s.schema_name like '$(echo "$SPECS_DB" | sed 's/_/\\\\_/g')%' group by s.schema_name" >"$TMP/dbs" ||
+        { echo "# skipped: mysql in $my doesn't answer as the MYSQL_USER of $repo/.env"; continue; }
+      # A <db>_mv is the materialized-views companion of <db>: one row, sizes summed.
+      awk -F'\t' 'NR == FNR {have[$1] = 1; next}
+        { b = $1; if (b ~ /_mv$/ && have[substr(b, 1, length(b) - 3)]) b = substr(b, 1, length(b) - 3)
+          size[b] += $2; if (b != $1) mv[b] = 1; if (!(b in order)) { order[b] = ++n; names[n] = b } }
+        END { for (i = 1; i <= n; i++) print names[i] "\t" size[names[i]] "\t" (mv[names[i]] ? "_mv" : "") }' "$TMP/dbs" "$TMP/dbs" |
+      sort -t$'\t' -k2,2nr | while IFS=$'\t' read -r db sz base; do
+        wt=$(awk -F'\t' -v d="$db" '$1 == d {print $2 "\t" $3; exit}' "$TMP/specs-wt")
+        if [ -z "$wt" ]; then state=candidate; why="no worktree of this name: it is gone"; wt="-"
+        elif [[ ${wt#*$'\t'} == IN\ USE* ]]; then state="IN USE"; why="its worktree is ${wt#*$'\t'}"; wt=${wt%%$'\t'*}
+        else state=candidate; why="its worktree is not in use"; wt=${wt%%$'\t'*}; fi
+        printf 'specs-db\t%s\t%s\t%s\t%s MB\t-\t%s\t%s%s\n' "$db" "$repo" "$wt" "$sz" "$state" "$why" "${base:+ (with $db$base)}"
+      done
+      # A worktree that says its database is prepared when the database is gone: its next run fails.
+      awk -F'\t' -v r="$repo" '$4 == r' "$TMP/specs-wt" | while IFS=$'\t' read -r db wt _; do
+        [ -f "$wt/tmp/.wt-specs-db-prepared" ] && ! cut -f1 "$TMP/dbs" | grep -qxF "$db" &&
+          printf 'specs-sentinel\t%s\t%s\t%s\t-\t%s\tcandidate\tsays %s is prepared, but it is gone: the next wt-specs.sh run skips preparing it\n' \
+            "tmp/.wt-specs-db-prepared" "$repo" "$wt" "$(days_since "$(mtime "$wt/tmp/.wt-specs-db-prepared")")" "$db"
+      done
+    done <"$TMP/bgdev"
+  elif [ -s "$TMP/bgdev" ]; then
+    echo "# skipped: docker isn't running (specs containers and databases can't be listed)"
+  fi
+  if [ -f /tmp/wt-specs.sh ]; then
+    n=0; [ "$docker_up" = 1 ] && n=$(docker ps -aq --filter "name=^$SPECS_CONTAINER" 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$n" -gt 0 ] || [ "$docker_up" = 0 ]; then state=keep; why="the helper of $n specs container(s)"
+    else state=candidate; why="no specs container left; /background-dev writes it again"; fi
+    printf 'specs-helper\t/tmp/wt-specs.sh\t-\t-\t-\t%s\t%s\t%s\n' "$(days_since "$(mtime /tmp/wt-specs.sh)")" "$state" "$why"
+  fi
+  # /qa-switch: report only. Never drop a stash or move the main checkout from here.
+  local st orig qa head sha gs ct files
+  while read -r repo; do
+    orig=""
+    for st in "$repo/tmp/.qa-switch-state" /tmp/.qa-switch-state; do
+      [ -f "$st" ] || continue
+      orig=$(sed -n 's/^orig_branch=//p' "$st"); qa=$(sed -n 's/^qa_branch=//p' "$st")
+      head=$(git -C "$repo" symbolic-ref --short -q HEAD || echo "detached at $(git -C "$repo" rev-parse --short HEAD)")
+      printf 'qa-switch-state\t%s\t%s\t%s\t-\t%s\treport-only\tQA of %s never switched back (main checkout: %s; was %s): finish with /qa-switch back\n' \
+        "$st" "$repo" "$repo" "$(days_since "$(mtime "$st")")" "${qa:-?}" "$head" "${orig:-?}"
+    done
+    git -C "$repo" stash list --format='%H%x09%ct%x09%gs' 2>/dev/null | grep -F 'qa-switch:' |
+    while IFS=$'\t' read -r sha ct gs; do
+      files=$(git -C "$repo" stash show --include-untracked --name-only "$sha" 2>/dev/null | wc -l | tr -d ' ')
+      if [ -n "$orig" ] && [ "${gs##*qa-switch:}" = "$orig" ]; then
+        why="held by the active QA switch: /qa-switch back restores it"
+      else
+        why="orphaned: no QA switch is active. Look: git stash show -p --include-untracked $sha; restore on ${gs##*qa-switch:}: git stash apply $sha"
+      fi
+      printf 'qa-switch-stash\t%s\t%s\t-\t-\t%s\treport-only\t%s files; %s\n' "qa-switch:${gs##*qa-switch:}" "$repo" "$(days_since "$ct")" "$files" "$why"
+    done
+  done <"$TMP/qasw"
+  return 0
+}
+
 # ── Purge ────────────────────────────────────────────────────────────────────────────────────
 purge() {
   local what=${1:-}; shift || true
@@ -384,7 +529,30 @@ purge() {
         kill -"$sig" "$p" && echo "sent SIG$sig to $p ($(ps -o comm= -p "$p" 2>/dev/null))"
       done
       [ "$sig" = TERM ] && { sleep 3; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && echo "still alive: $p (purge pid $p --kill on the person's word)"; done; } ;;
-    *) die "usage: purge worktree|folder|prune|pid ..." ;;
+    specs-container)
+      local c=${1:-} src why
+      [[ $c == "$SPECS_CONTAINER"?* ]] || die "usage: purge specs-container $SPECS_CONTAINER<slug>"
+      src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null) || die "no container $c"
+      sanctify
+      [ -n "$src" ] && [ -d "$src" ] && why=$(in_use "$src") && [ -n "$why" ] && die "its worktree $src is in use ($why): not purged"
+      docker rm -f "$c" >/dev/null && echo "purged container $c${src:+ (worktree $src)}" ;;
+    specs-db)
+      local r=${1:-} db=${2:-} my wt why d
+      [ -n "$r" ] && [[ $db == "$SPECS_DB"?* ]] || die "usage: purge specs-db <repo> $SPECS_DB<slug>"
+      [[ $db =~ ^[a-zA-Z0-9_]+$ ]] || die "not a database name: $db"
+      [ -f "$r/.claude/commands/background-dev.md" ] || die "$r has no .claude/commands/background-dev.md"
+      my=$(specs_mysql "$r"); [ -n "$my" ] || die "the compose mysql of $r isn't running"
+      sanctify
+      wt=$(specs_worktrees "$r" | awk -F'\t' -v d="$db" '$1 == d {print $2 "\t" $3; exit}')
+      [[ ${wt#*$'\t'} == IN\ USE* ]] && die "its worktree ${wt%%$'\t'*} is ${wt#*$'\t'}: not purged"
+      for d in "$db" "${db}_mv"; do
+        specs_sql "$r" "$my" "select 1 from information_schema.schemata where schema_name = '$d'" | grep -q 1 || continue
+        specs_sql "$r" "$my" "drop database \`$d\`" && echo "dropped database $d" || echo "failed to drop $d"
+      done
+      wt=${wt%%$'\t'*}
+      [ -n "$wt" ] && [ -f "$wt/tmp/.wt-specs-db-prepared" ] && rm -f "$wt/tmp/.wt-specs-db-prepared" &&
+        echo "removed $wt/tmp/.wt-specs-db-prepared (the next wt-specs.sh run prepares it again)" ;;
+    *) die "usage: purge worktree|folder|prune|pid|specs-container|specs-db ..." ;;
   esac
   return 0
 }
@@ -396,14 +564,16 @@ case $cmd in
     echo; echo "## containers"; cmd_containers
     echo; echo "## databases"; cmd_databases
     echo; echo "## ssh"; cmd_ssh
-    echo; echo "## processes"; cmd_processes ;;
+    echo; echo "## processes"; cmd_processes
+    echo; echo "## leftovers"; cmd_leftovers "$@" ;;
   sanctified) cmd_sanctified ;;
   worktrees) cmd_worktrees "$@" ;;
   containers) cmd_containers ;;
   databases) cmd_databases ;;
   ssh) cmd_ssh ;;
   processes) cmd_processes ;;
+  leftovers) cmd_leftovers "$@" ;;
   purge) purge "$@" ;;
   -h|--help|help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
-  *) die "unknown command $cmd (survey, sanctified, worktrees, containers, databases, ssh, processes, purge)" ;;
+  *) die "unknown command $cmd (survey, sanctified, worktrees, containers, databases, ssh, processes, leftovers, purge)" ;;
 esac
