@@ -1,7 +1,7 @@
 {
   "name": "wh",
   "version": "1.0.0",
-  "description": "The Mechanicus skills for Herdr + Claude: cogitator (the space's orchestrator: everything delegated to servo-skulls, laid out left to right), conclave (parallel workers), servo-skull (one Claude beside you), reconsecrate (update from the repo), augment (the AUGMENTATIONS self-improvement notes become commits), petition (open the PR), scriptorium (a file opened in a JetBrains IDE's LightEdit, else VS Code), expurgate (a servo-skull cleans the needless comments out of a PR) and noosphere (a remote machine added to Herdr over ssh).",
+  "description": "The Mechanicus skills for Herdr + Claude: cogitator (the space's orchestrator: everything delegated to servo-skulls, laid out left to right), conclave (parallel workers), servo-skull (one Claude beside you), reconsecrate (update from the repo), augment (the AUGMENTATIONS self-improvement notes become commits), petition (open the PR), scriptorium (a file opened in a JetBrains IDE's LightEdit, else VS Code), expurgate (a servo-skull cleans the needless comments out of a PR), noosphere (a remote machine added to Herdr over ssh) and exterminatus (unused worktrees, containers, test databases, ssh links and orphaned processes surveyed, then purged on your word).",
   "author": { "name": "oargatamas" },
   "repository": "https://github.com/oargatamas/herdr-claude",
   "keywords": ["herdr", "hc", "warhammer", "mechanicus"]

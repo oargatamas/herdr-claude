@@ -6,7 +6,7 @@
     {
       "name": "wh",
       "source": "./claude/plugins/wh",
-      "description": "The Mechanicus skills: conclave, servo-skull, reconsecrate, augment, petition, scriptorium (a file in JetBrains LightEdit, else VS Code), expurgate and noosphere (a remote machine added over ssh)."
+      "description": "The Mechanicus skills: conclave, servo-skull, reconsecrate, augment, petition, scriptorium (a file in JetBrains LightEdit, else VS Code), expurgate, noosphere (a remote machine added over ssh) and exterminatus (frees disk and memory: unused worktrees, containers, processes)."
     }
   ]
 }
