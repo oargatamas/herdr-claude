@@ -113,7 +113,14 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
 
-// The ticket file Claude writes: { updated, jira: "connected" | "disconnected", tickets: [{ key, title, status, priority, url }] }.
+// The ticket file Claude writes: { updated, jira: "connected" | "disconnected", tickets: [{ key, title, status, priority, url, roles }] },
+// roles saying why the ticket is yours: "assignee", "qa" (you are its QA Reviewer). Only those two are shown;
+// a ticket without roles (a file from before they were asked for) was asked for as assigned.
+const ROLES = { assignee: "assignee", qa: "QA reviewer" };
+const rolesOf = (x) => {
+  const r = Array.isArray(x.roles) ? x.roles : x.role != null ? [x.role] : ["assignee"];
+  return r.map((v) => String(v).toLowerCase().replace(/[^a-z]/g, "")).map((v) => (v.startsWith("qa") ? "qa" : v)).filter((v) => v in ROLES);
+};
 function parseTickets(text) {
   if (text == null) return { missing: true };
   try {
@@ -121,7 +128,8 @@ function parseTickets(text) {
     const tickets = (Array.isArray(o?.tickets) ? o.tickets : [])
       .filter((x) => x && typeof x.key === "string")
       .map((x) => ({ key: x.key.toUpperCase(), title: String(x.title ?? ""), status: String(x.status ?? ""), priority: String(x.priority ?? ""),
-        url: /^https:\/\//.test(x.url ?? "") ? x.url : null }));
+        url: /^https:\/\//.test(x.url ?? "") ? x.url : null, roles: rolesOf(x) }))
+      .filter((x) => x.roles.length);
     return { updated: Date.parse(o?.updated) || null, jira: o?.jira === "disconnected" ? "disconnected" : "connected", tickets };
   } catch { return { broken: true }; }
 }
@@ -163,7 +171,8 @@ function sortOut(data, tk) {
   if (b?.name && !b.pr) g.tickets.push({ ref: b.name, title: `${b.repo}: the branch checked out in the focused pane`, fact: "current branch · no PR yet", tone: "working", url: null });
   for (const x of tk?.tickets ?? []) {
     if (linked.has(x.key)) continue;
-    g.tickets.push({ ref: x.key, title: x.title, url: x.url, fact: [x.status, x.priority].filter(Boolean).join(" · ") || "no PR", tone: "accent" });
+    const role = x.roles.includes("qa") ? (x.roles.includes("assignee") ? "assignee & QA reviewer" : "QA reviewer") : null;
+    g.tickets.push({ ref: x.key, title: x.title, url: x.url, fact: [role, x.status, x.priority].filter(Boolean).join(" · ") || "no PR", tone: "accent" });
   }
   return g;
 }
@@ -307,8 +316,10 @@ export default class DayStart extends View {
   summon() {
     const prompt = "Start my day: run the start-day skill. When you have the Jira tickets, also write them to " +
       `${FILE()} (overwrite it) as JSON for the Day Start dashboard: {"updated": "<ISO time now>", "jira": "connected", ` +
-      `"tickets": [{"key": "ABC-123", "title": "<short summary>", "status": "<status>", "priority": "<priority>", "url": "<browse link>"}]}, ` +
-      "with every ticket assigned to me that isn't Done: summary only, never descriptions or comments. " +
+      `"tickets": [{"key": "ABC-123", "title": "<short summary>", "status": "<status>", "priority": "<priority>", "url": "<browse link>", "roles": ["assignee" and/or "qa"]}]}, ` +
+      "with only the tickets that aren't Done and where I am the assignee or the QA Reviewer (the \"QA Reviewer\" user field: " +
+      "e.g. JQL (assignee = currentUser() OR \"QA Reviewer\" = currentUser()) AND statusCategory != Done; look the field up if it is named differently), " +
+      "roles saying which: summary only, never descriptions or comments. " +
       `If Jira isn't connected, write {"updated": "<ISO time now>", "jira": "disconnected", "tickets": []}.`;
     run("terminal.open", { place: "right", folder: (!this.origin.machine && this.origin.cwd) || home(), name: "start-day",
       argv: [`${home()}/.local/bin/claude-ws`, "--profile", "company", "--", prompt] });
