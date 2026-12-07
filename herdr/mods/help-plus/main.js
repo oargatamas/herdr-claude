@@ -13,14 +13,15 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { keys, props, closeOverlay, theme, home, exec, readTextFile, checking } from "herdr";
 
 // Our own Claude shortcuts first, in plain words (keys.json: claude-space, claude-fork*, composer,
-// noospheric-census, auspex and the pane.split bindings that run ~/.local/bin/claude-ws).
-const CLAUDE = /claude|mod\.open:composer|mod\.open:noospheric-census|mod\.open:auspex/;
+// noospheric-census, auspex, day-start and the pane.split bindings that run ~/.local/bin/claude-ws).
+const CLAUDE = /claude|mod\.open:composer|mod\.open:noospheric-census|mod\.open:auspex|mod\.open:day-start/;
 const ARROW = { left: "left", right: "right", up: "above", down: "below" };
 function claudeLabel(keys, action) {
   const arrow = ARROW[keys.split("-").pop()] ?? "";
   if (action === "mod.open:claude-space") return "New Claude space led by its Cogitator (delegates to servo-skulls): name it, Company or Personal (first tab: Cogitator <name>)";
   if (action === "mod.open:composer") return "Open the LITANY (prompt composer) for the focused Claude session";
   if (action === "mod.open:noospheric-census") return "NOOSPHERIC CENSUS: every terminal's context and tokens since opening, parent → child";
+  if (action === "mod.open:day-start") return "DAY START: the /start-day triage as a dashboard (PRs to fix, merge, review; tickets with no PR)";
   if (action === "mod.open:auspex") return "AUGMENTATIONS: every self-improvement note in the big dialog, to read and add to";
   if (action === "mod.open:claude-fork") return "Fork the focused Claude conversation into a new tab";
   if (action.startsWith("mod.open:claude-fork-")) return `Fork the focused Claude conversation into a split ${arrow}`;

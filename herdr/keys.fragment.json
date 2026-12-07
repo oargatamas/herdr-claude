@@ -47,6 +47,7 @@
     "cmd-l": "mod.open:composer",
     "cmd-shift-h": "mod.open:help-plus",
     "cmd-shift-c": "mod.open:noospheric-census",
-    "cmd-shift-a": "mod.open:auspex"
+    "cmd-shift-a": "mod.open:auspex",
+    "cmd-shift-s": "mod.open:day-start"
   }
 }
