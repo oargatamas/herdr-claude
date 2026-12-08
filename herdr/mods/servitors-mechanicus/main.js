@@ -1,8 +1,9 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
+// It also gives the servo-skulls of a Cogitator on another machine their splits (placeSkulls).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, hc, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, checking } from "herdr";
 
 // Sidebar animations on unless stilled with a click on the brand emblem.
 const motion = () => shared("mechanicus.motion") !== false;
@@ -105,6 +106,7 @@ export default class Agents extends View {
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
+    this.placing = new Set(); // remote skulls given (or being given) a split
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -143,6 +145,48 @@ export default class Agents extends View {
     this.pendingPins = pending;
     if (pending.length) localStorage.setItem("pins", JSON.stringify(pending));
     else localStorage.removeItem("pins");
+  }
+
+  // A skull on another machine (wh:servo-skull's split.sh in a remote space) can't reach this
+  // window's herdr-app: it starts as an hc sub-agent of its parent labelled servo-skull.place, and
+  // the window showing that parent gives it its split, as split.sh does on this Mac: "right" or
+  // "down" of the parent's pane; "tree" (a Cogitator tree) right of it for the parent's first
+  // skull, else below its newest skull in that tab. Placed once (servo-skull.placed): a skull
+  // the person parks stays parked. A parent this window doesn't show is another window's to place.
+  placeSkulls(all, cx) {
+    if (checking()) return;
+    const shownIn = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    // Newest first: by hc's creation time, else by its id, a base-36 counter (t9 < t1b).
+    const age = (k) => k.created_ms ?? parseInt(k.address.split("/").pop().replace(/^t/, ""), 36);
+    for (const k of all) {
+      const how = k.labels?.["servo-skull.place"];
+      if (!how || k.state !== "live" || shownIn.has(k.address) || k.labels?.["servo-skull.placed"] || this.placing.has(k.address)) continue;
+      const parent = shownIn.get(k.parent);
+      if (!parent) continue;
+      let anchor = parent.pane, place = how === "down" ? "down" : "right";
+      if (how === "tree") {
+        const newest = all
+          .filter((s) => s.parent === k.parent && s.address !== k.address && s.labels?.["servo-skull.parent"] && shownIn.get(s.address)?.tab === parent.tab)
+          .sort((a, b) => age(b) - age(a))[0];
+        if (newest) { anchor = shownIn.get(newest.address).pane; place = "down"; }
+      }
+      this.placing.add(k.address);
+      cx.spawn(async (cx) => {
+        const shown = () => panes().some((p) => p.terminal === k.address);
+        // terminal.keep splits the focused pane, and is refused until Herdr knows the terminal.
+        // The new pane takes the focus when it appears, so the person's goes back after that.
+        const before = focused()?.pane;
+        for (let i = 0; i < 10 && !shown(); i++) {
+          run("pane.focus", { pane: anchor });
+          run("terminal.keep", { terminal: k.address, place });
+          for (let w = 0; w < 10 && !shown(); w++) await cx.sleep(200);
+        }
+        if (before) run("pane.focus", { pane: before });
+        // Tried once per window start: one that got no split stays a sub-agent in this list.
+        if (shown()) await hc(["label", k.address, "servo-skull.placed=1"]).catch(() => {});
+        cx.notify();
+      });
+    }
   }
 
   since(a) {
@@ -251,6 +295,7 @@ export default class Agents extends View {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
+    this.placeSkulls(all, cx);
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);

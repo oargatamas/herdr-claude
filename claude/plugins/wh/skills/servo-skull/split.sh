@@ -33,12 +33,20 @@
 #                 (with --independent: claude-ws detects it from the workspace)
 #     -- ...      passed to claude, e.g. -- "Look at the login bug" for a first prompt
 # Prints {"pane": ..., "terminal": ...} on success.
+#
+# On another machine (a remote space; WH_REMOTE_WINDOW=1, set by the cmd-shift-n dialog) the Herdr
+# window runs elsewhere and herdr-app can't reach it: the skull starts as an hc child the same way,
+# labelled servo-skull.place=tree (or right|down), and the window's SERVITORS gives it its split
+# beside its parent's pane by the same left-to-right rule. There it starts claude directly (with
+# this session's CLAUDE_CONFIG_DIR and the skills of WH_PLUGIN_DIR), needs no jq, and prints
+# {"terminal": ...}. --independent needs the window here.
 set -euo pipefail
 
 die() { echo "split: $*" >&2; exit 1; }
 me="${HC_TERMINAL_ID:-}"
 [ -n "$me" ] || die "not inside a Herdr terminal (HC_TERMINAL_ID is unset)"
-herdr-app status >/dev/null 2>&1 || die "the Herdr window isn't running"
+remote=0; [ "${WH_REMOTE_WINDOW:-}" = 1 ] && remote=1
+[ "$remote" = 1 ] || herdr-app status >/dev/null 2>&1 || die "the Herdr window isn't running"
 
 direction=right placed=0 cogitator=auto folder="$PWD" fork=0 child=1 report=auto ending=auto title="" purpose="" model="" effort="" ws_args=()
 while [ $# -gt 0 ]; do
@@ -63,6 +71,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -d "$folder" ] || die "$folder is not a folder"
+[ "$remote" = 0 ] || [ "$child" = 1 ] || die "--independent needs the Herdr window on this machine"
 folder=$(cd "$folder" && pwd)
 case "$effort" in ""|low|medium|high|xhigh|max) ;; *) die "--effort: low, medium, high, xhigh or max" ;; esac
 [[ "$model" =~ ^[A-Za-z0-9._-]*$ ]] || die "--model: an alias (haiku, sonnet, opus, fable) or a model name"
@@ -75,12 +84,19 @@ labels=()
 [ -n "$purpose" ] && labels+=("servo-skull.purpose=$purpose")
 here=$(cd "$(dirname "$0")" && pwd)
 
+# One of this terminal's labels (a remote machine may have no jq: hc's JSON is one line, and our
+# label values have no quotes in them).
+label_of() {
+  local j; j=$(hc get "$me" --json) || return 0
+  if command -v jq >/dev/null; then jq -r --arg k "$1" '.labels[$k] // empty' <<<"$j"
+  else grep -o "\"${1//./\\.}\":\"[^\"]*\"" <<<"$j" | head -1 | sed 's/.*:"//; s/"$//'; fi
+}
+
 # A Cogitator tree: the caller's labels say whether it is in one, and at which depth.
 tree="" depth=0
 if [ "$cogitator" != 0 ] && [ "$child" = 1 ]; then
-  mine=$(hc get "$me" --json | jq -c '.labels // {}')
-  tree=$(jq -r '.["cogitator.tree"] // empty' <<<"$mine")
-  depth=$(jq -r '.["cogitator.depth"] // "0"' <<<"$mine")
+  tree=$(label_of cogitator.tree)
+  depth=$(label_of cogitator.depth)
   [[ "$depth" =~ ^[0-9]+$ ]] || depth=0
 fi
 if [ "$cogitator" = auto ]; then cogitator=0; [ -n "$tree" ] && cogitator=1; fi
@@ -97,7 +113,7 @@ claude_args=() system=""
 [ -n "$model" ] && claude_args+=(--model "$model")
 [ -n "$effort" ] && claude_args+=(--effort "$effort")
 if [ "$fork" = 1 ]; then
-  session=$(hc get "$me" --json | jq -r '.labels["herdr.claude-session"] // empty')
+  session=$(label_of herdr.claude-session)
   [ -n "$session" ] || die "this terminal has no herdr.claude-session label to fork"
   claude_args+=(--resume "$session" --fork-session)
 fi
@@ -149,6 +165,33 @@ if [ "$cogitator" = 1 ]; then
 fi
 if [ -n "$system" ]; then claude_args+=(--append-system-prompt "$system"); fi
 claude_args+=("$@")
+
+if [ "$remote" = 1 ]; then
+  # The window is on another computer: start the skull here as an hc child and label where it
+  # goes; SERVITORS, in that window, keeps it in a split beside this terminal's pane.
+  label_args=(--label "servo-skull.parent=$me" --label "servo-skull.place=$([ "$placed" = 1 ] && echo "$direction" || echo tree)")
+  for l in ${labels[@]+"${labels[@]}"}; do label_args+=(--label "$l"); done
+  env_args=(WH_REMOTE_WINDOW=1)
+  config="${CLAUDE_CONFIG_DIR:-}"
+  if [ ${#ws_args[@]} -gt 0 ]; then
+    case "${ws_args[1]}" in
+      personal) config="$HOME/.claude-personal" ;;
+      company) config="" ;;
+      *) die "--profile: company or personal" ;;
+    esac
+  fi
+  [ -n "$config" ] && env_args+=("CLAUDE_CONFIG_DIR=$config")
+  plugin=()
+  if [ -n "${WH_PLUGIN_DIR:-}" ] && [ -d "$WH_PLUGIN_DIR" ]; then
+    env_args+=("WH_PLUGIN_DIR=$WH_PLUGIN_DIR"); plugin=(--plugin-dir "$WH_PLUGIN_DIR")
+  fi
+  out=$(hc run --bg --json --parent "$me" --outlive-parent --no-notify --cwd "$folder" "${label_args[@]}" -- \
+    env "${env_args[@]}" claude ${plugin[@]+"${plugin[@]}"} ${claude_args[@]+"${claude_args[@]}"})
+  addr=$(grep -o '"address":"[^"]*"' <<<"$out" | head -1 | sed 's/.*:"//; s/"$//')
+  [ -n "$addr" ] || die "hc run didn't start Claude"
+  printf '{"terminal":"%s","pane":"placed by the Herdr window beside this one"}\n' "$addr"
+  exit 0
+fi
 
 pane=$(herdr-app ls | jq -r --arg t "$me" '[.. | objects | select(.terminal? == $t) | .pane] | first // empty')
 [ -n "$pane" ] || die "no pane shows terminal $me"
