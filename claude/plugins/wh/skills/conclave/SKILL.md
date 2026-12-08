@@ -20,6 +20,17 @@ the person can watch, type into and keep; they are not your built-in subagents.
   **commit**: uncommitted changes in the main checkout are NOT in their worktrees. If there
   are any, tell the person and ask whether to commit them first or leave them out.
 
+## Under a Cogitator
+
+If this terminal carries the label `cogitator.tree` (you are a servo-skull of the `wh:cogitator`
+skill's tree) and your brief tells you to accept the plan yourself: your parent stands in for
+the person. Show the plan in your pane as usual, then start the workers without waiting for a
+go-ahead; decide the preconditions yourself (uncommitted changes in the checkout: leave them out
+of the workers' base and say so in your report); merge into the current branch after your
+review; and report the outcome only to your parent (your system prompt says how), never to the
+Cogitator or the person directly. The workers' splits stack in the column to your right, below
+any child skulls of yours, as the Cogitator's layout wants.
+
 ## Which tool to use
 
 | Need | Use |

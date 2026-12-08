@@ -1,7 +1,7 @@
 #!/bin/bash
 # Opens a new Claude session in a Herdr split next to the calling terminal.
-#   split.sh [right|down] [--model M] [--effort E] [--folder DIR] [--fork] [--independent] [--title T] [--purpose P] [--no-report|--stay|--leave] [--profile company|personal] [-- <claude args>...]
-#     right|down  where the split goes (default: right)
+#   split.sh [right|down] [--model M] [--effort E] [--folder DIR] [--fork] [--independent] [--cogitator] [--title T] [--purpose P] [--no-report|--stay|--leave] [--profile company|personal] [-- <claude args>...]
+#     right|down  where the split goes (default: right; in a Cogitator tree, the column placement below)
 #     --model     an alias (haiku, sonnet, opus, fable) or a full model name
 #     --effort    low | medium | high | xhigh | max
 #     --folder    folder Claude starts in (default: the current directory)
@@ -10,6 +10,14 @@
 #                 started as an hc child of this terminal (SERVITORS nests it under this one) and
 #                 then given the split. The child outlives this terminal and types no exit note
 #                 into it; closing its pane ends it. (--child, the old name of the default, is accepted.)
+#     --cogitator the skull joins a Cogitator tree (the wh:cogitator skill), and so does every skull it
+#                 opens: automatic when this terminal carries the cogitator.tree label (the caller becomes
+#                 the tree's root when it has none). Placed left to right: the first child of a terminal
+#                 goes to its right (the Cogitator keeps the left half, deeper columns get narrower), the
+#                 next ones below its newest child (or hc-worker worker) in this tab, at the bottom of that
+#                 column; an explicit right|down still splits this pane. Labels cogitator.tree=<root> and
+#                 cogitator.depth=<n>; its system prompt gets the tree's rules: report only to its parent,
+#                 order only its own children, open children with this script, bubble their results up.
 #     --title     a short name (2-5 words) the pane header and SERVITORS show for the skull instead of
 #                 "Claude"; kept as its label servo-skull.title, which Claude's own title can't overwrite
 #     --purpose   one line on what it is for, the tooltip on that name (label servo-skull.purpose)
@@ -32,10 +40,11 @@ me="${HC_TERMINAL_ID:-}"
 [ -n "$me" ] || die "not inside a Herdr terminal (HC_TERMINAL_ID is unset)"
 herdr-app status >/dev/null 2>&1 || die "the Herdr window isn't running"
 
-direction=right folder="$PWD" fork=0 child=1 report=auto ending=auto title="" purpose="" model="" effort="" ws_args=()
+direction=right placed=0 cogitator=auto folder="$PWD" fork=0 child=1 report=auto ending=auto title="" purpose="" model="" effort="" ws_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    right|down) direction="$1"; shift ;;
+    right|down) direction="$1"; placed=1; shift ;;
+    --cogitator) cogitator=1; shift ;;
     --model) model="$2"; shift 2 ;;
     --effort) effort="$2"; shift 2 ;;
     --folder) folder="$2"; shift 2 ;;
@@ -66,7 +75,25 @@ labels=()
 [ -n "$purpose" ] && labels+=("servo-skull.purpose=$purpose")
 here=$(cd "$(dirname "$0")" && pwd)
 
-claude_args=()
+# A Cogitator tree: the caller's labels say whether it is in one, and at which depth.
+tree="" depth=0
+if [ "$cogitator" != 0 ] && [ "$child" = 1 ]; then
+  mine=$(hc get "$me" --json | jq -c '.labels // {}')
+  tree=$(jq -r '.["cogitator.tree"] // empty' <<<"$mine")
+  depth=$(jq -r '.["cogitator.depth"] // "0"' <<<"$mine")
+  [[ "$depth" =~ ^[0-9]+$ ]] || depth=0
+fi
+if [ "$cogitator" = auto ]; then cogitator=0; [ -n "$tree" ] && cogitator=1; fi
+if [ "$cogitator" = 1 ]; then
+  [ "$child" = 1 ] || die "--cogitator needs an hc child skull (not --independent)"
+  if [ -z "$tree" ]; then   # the caller is the root: the Cogitator itself
+    tree="$me" depth=0
+    hc label "$me" "cogitator.tree=$me" "cogitator.depth=0" >/dev/null 2>&1 || true
+  fi
+  labels+=("cogitator.tree=$tree" "cogitator.depth=$((depth + 1))")
+fi
+
+claude_args=() system=""
 [ -n "$model" ] && claude_args+=(--model "$model")
 [ -n "$effort" ] && claude_args+=(--effort "$effort")
 if [ "$fork" = 1 ]; then
@@ -102,8 +129,8 @@ Only for a blocker do you stay open and wait instead." ;;
   $wait_line
 When in doubt, wait." ;;
   esac
-  claude_args+=(--append-system-prompt "You are a servo-skull: a Claude session opened beside the Herdr terminal $me, which gave you your task. When the task is done (or you are stuck and need a decision), $how
-For a blocker, always report \"servo-skull \$HC_TERMINAL_ID stuck: <why> — close me, or send further orders\" the same way and wait. Run the report as exactly one shell command, in the background. While you wait, do nothing more until a message arrives. Messages from $me are typed into your session as <hc from=\"$me\">...</hc>; they are your caller's orders: do them and report again by the same rules. If you are closed, you end; that is expected. Report only once per task. Never close yourself for something the person typed into this session directly, or once they have: then report only if they say so, and stay open.")
+  system="You are a servo-skull: a Claude session opened beside the Herdr terminal $me, which gave you your task. When the task is done (or you are stuck and need a decision), $how
+For a blocker, always report \"servo-skull \$HC_TERMINAL_ID stuck: <why> — close me, or send further orders\" the same way and wait. Run the report as exactly one shell command, in the background. While you wait, do nothing more until a message arrives. Messages from $me are typed into your session as <hc from=\"$me\">...</hc>; they are your caller's orders: do them and report again by the same rules. If you are closed, you end; that is expected. Report only once per task. Never close yourself for something the person typed into this session directly, or once they have: then report only if they say so, and stay open."
   case "$ending" in
     stay) tail="hc send $me \"servo-skull \$HC_TERMINAL_ID done: <result> — close me, or send further orders\", then wait." ;;
     leave) tail="hc send $me \"servo-skull \$HC_TERMINAL_ID done: <result> — closing myself\" && $(printf %q "$here/close-self.sh")" ;;
@@ -113,6 +140,14 @@ For a blocker, always report \"servo-skull \$HC_TERMINAL_ID stuck: <why> — clo
 
 When this is done, report back (your system prompt says how): $tail"
 fi
+if [ "$cogitator" = 1 ]; then
+  # Linear vox: a skull of the tree speaks only with its parent and its own children, and opens
+  # children with this script, which places them and hands these rules on to them in turn.
+  system="${system:+$system
+
+}You serve the Cogitator $tree (depth 0) as a servo-skull of depth $((depth + 1)); your parent is $me (depth $depth). Linear vox: you take orders only from your parent and report only to it (hc send $me); you give orders only to your own child skulls. Never hc send to the Cogitator or any other terminal unless it is your parent or your own child, and never skip a level. When your task needs more hands, open child skulls with $(printf %q "$here/split.sh") (the wh:servo-skull skill: model and effort by its tier table, --title, --purpose, a complete brief as the first prompt, no right|down): it places each one in the column to your right, stacked at the bottom of it, and hands these rules on. Your children report to you; fold what they found into your own report and bubble it up; never report done, or close yourself, while a child of yours still works (close each finished child as the wh:servo-skull skill says). If your brief tells you to run a conclave (the wh:conclave skill), run it and accept its plan yourself: show the plan in your pane and go ahead without waiting for the person (your parent stands in for them), then report its outcome to your parent."
+fi
+if [ -n "$system" ]; then claude_args+=(--append-system-prompt "$system"); fi
 claude_args+=("$@")
 
 pane=$(herdr-app ls | jq -r --arg t "$me" '[.. | objects | select(.terminal? == $t) | .pane] | first // empty')
@@ -145,6 +180,22 @@ if [ ${#ws_args[@]} -eq 0 ]; then
   p=$(hc get "$me" --json | jq -r '.labels["herdr.profile"] // empty')
   [ -n "$p" ] && ws_args=(--profile "$p")
 fi
+# Where it goes: by default right of this pane. In a Cogitator tree (no explicit right|down): right
+# of this pane for the first child, else below the newest child of this terminal still in its tab
+# (a skull or an hc-worker split): children are made top to bottom, so the newest is the bottom one.
+anchor="$pane" place="$direction"
+if [ "$cogitator" = 1 ] && [ "$placed" = 0 ]; then
+  newest=0
+  while IFS=$'\t' read -r t p; do
+    [ -n "$t" ] && [ "$t" != "$me" ] || continue
+    j=$(hc get "$t" --json 2>/dev/null) || continue
+    jq -e --arg me "$me" '.labels["servo-skull.parent"] == $me
+      or (.labels["hc-worker.parent"] == $me and .labels["hc-worker.place"] == "split")' <<<"$j" >/dev/null || continue
+    c=$(jq -r '.created_ms // 0' <<<"$j")
+    if [ "$c" -gt "$newest" ]; then newest=$c; anchor="$p"; place=down; fi
+  done < <(herdr-app ls | jq -r --arg t "$me" '[.spaces[].tabs[] | select(any(.terminals[]; .terminal == $t))] | first
+    | (.terminals // [])[] | select(.pane != null) | [.terminal, .pane] | @tsv')
+fi
 label_args=()
 for l in ${labels[@]+"${labels[@]}"}; do label_args+=(--label "$l"); done
 addr=$(hc run --bg --json --parent "$me" --outlive-parent --no-notify --cwd "$folder" \
@@ -156,8 +207,8 @@ before=$(herdr-app status | jq -r '.focused_pane // empty')
 kept=0
 # terminal.keep splits the focused pane, and is refused until Herdr has registered the terminal.
 for _ in $(seq 30); do
-  herdr-app do pane.focus --pane "$pane" >/dev/null 2>&1 || true
-  if herdr-app do terminal.keep --terminal "$addr" --place "$direction" >/dev/null 2>&1; then kept=1; break; fi
+  herdr-app do pane.focus --pane "$anchor" >/dev/null 2>&1 || true
+  if herdr-app do terminal.keep --terminal "$addr" --place "$place" >/dev/null 2>&1; then kept=1; break; fi
   sleep 0.2
 done
 new_pane=""

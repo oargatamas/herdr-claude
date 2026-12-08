@@ -37,7 +37,7 @@ Don't ask the person to confirm the choice: say it in one line when you report t
 ## 2. Run
 
 ```sh
-<base>/split.sh [right|down] [--model M --effort E] [--folder DIR] [--fork] [--independent] [--title T] [--purpose P] [--no-report|--stay|--leave] [--profile company|personal] [-- <claude args>]
+<base>/split.sh [right|down] [--model M --effort E] [--folder DIR] [--fork] [--independent] [--cogitator] [--title T] [--purpose P] [--no-report|--stay|--leave] [--profile company|personal] [-- <claude args>]
 ```
 
 (`<base>` is the "Base directory for this skill" shown when it loads: the skill lives in the `wh` plugin, not in `~/.claude/skills`)
@@ -80,6 +80,16 @@ Don't ask the person to confirm the choice: say it in one line when you report t
   yourself. `--no-report` leaves the duty out, for a brief with its own report format (as
   `wh:augment`'s); an empty skull never reports. `--independent` skulls report the same way
   (to this terminal's address; they just aren't nested under it).
+- **In a Cogitator tree** (this terminal carries the label `cogitator.tree`: you are the
+  Cogitator of the `wh:cogitator` skill or one of its skulls), `split.sh` works in tree mode by
+  itself (`--cogitator` forces it, making this terminal the root): give no `right|down` and it
+  places the skull left to right, the first child of a terminal to its right and the next ones
+  below the newest one (the bottom of that column; `hc-worker` workers count too), labels it
+  `cogitator.tree` / `cogitator.depth`, and adds the tree's rules to its system prompt: it
+  reports only to you, orders only its own children (opened the same way, to any depth), folds
+  their results into its report and doesn't report done while a child still works, and runs a
+  conclave without waiting for the person when its brief says to accept the plan itself. So if
+  you are a skull of the tree, open your helpers this way and report only to your parent.
 - `--fork` copies the whole conversation; mention that it is costly when it is long.
 - A folder outside a trusted project shows Claude's folder-trust prompt in the new pane.
   Never answer it yourself (no `hc keys`, no forced sends): tell the person which pane needs them.

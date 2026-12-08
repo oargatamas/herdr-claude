@@ -38,16 +38,17 @@ mylabel() { hc get "$me" --json | jq -r --arg k "$1" '.labels[$k] // empty'; }
 # tab and split it "down" (or, for the first one, the orchestrator "right"), then give focus
 # back to whatever had it. A Herdr tab label at start would make Herdr add a column instead.
 place_split() {
-  local name="$1" addr mytab before anchor="" newest=0
+  local name="$1" addr mytab tree before anchor="" newest=0
   herdr-app status >/dev/null 2>&1 || { echo "hc-worker: Herdr isn't running; $name stays a sub-agent without a pane" >&2; return 0; }
   addr=$(hc get "$name" --json | jq -r .address)
   mytab=$(mylabel herdr.tab)
+  tree=$(mylabel cogitator.tree)   # in a Cogitator tree, its skulls share the column with the workers
   before=$(herdr-app status | jq -r '.focused_pane // empty')
   for t in $(hc ls --json | jq -r '.terminals[].address'); do
     [ "$t" = "$addr" ] && continue
     local j; j=$(hc get "$t" --json 2>/dev/null) || continue
-    jq -e --arg me "$me" --arg tab "$mytab" '.labels["hc-worker.parent"] == $me and .labels["hc-worker.place"] == "split"
-      and .labels["herdr.tab"] == $tab' <<<"$j" >/dev/null || continue
+    jq -e --arg me "$me" --arg tab "$mytab" --arg tree "$tree" '((.labels["hc-worker.parent"] == $me and .labels["hc-worker.place"] == "split")
+      or ($tree != "" and .labels["servo-skull.parent"] == $me)) and .labels["herdr.tab"] == $tab' <<<"$j" >/dev/null || continue
     local c; c=$(jq -r '.created_ms // 0' <<<"$j")
     [ "$c" -gt "$newest" ] && { newest=$c; anchor=$t; }
   done

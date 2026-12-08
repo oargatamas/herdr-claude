@@ -18,7 +18,7 @@ const CLAUDE = /claude|mod\.open:composer|mod\.open:noospheric-census|mod\.open:
 const ARROW = { left: "left", right: "right", up: "above", down: "below" };
 function claudeLabel(keys, action) {
   const arrow = ARROW[keys.split("-").pop()] ?? "";
-  if (action === "mod.open:claude-space") return "New Claude space: name it, pick Company or Personal (first tab: Cogitator <name>)";
+  if (action === "mod.open:claude-space") return "New Claude space led by its Cogitator (delegates to servo-skulls): name it, Company or Personal (first tab: Cogitator <name>)";
   if (action === "mod.open:composer") return "Open the LITANY (prompt composer) for the focused Claude session";
   if (action === "mod.open:noospheric-census") return "NOOSPHERIC CENSUS: every terminal's context and tokens since opening, parent → child";
   if (action === "mod.open:auspex") return "AUGMENTATIONS: every self-improvement note in the big dialog, to read and add to";

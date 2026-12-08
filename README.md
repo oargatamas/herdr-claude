@@ -24,7 +24,7 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
 ### Notes for Claude when installing
 
 - Read `install.sh` before running it. It only writes: `~/.local/bin/{claude-ws,hc-worker}`,
-  `~/.claude/{statusline-account.sh,herdr-profile-label.sh}`, the `wh` Claude plugin (skills `wh:conclave`, `wh:servo-skull`, `wh:reconsecrate`, `wh:augment`, `wh:petition`, `wh:scriptorium`, `wh:expurgate`, `wh:noosphere`, from a local marketplace copied to `~/.local/share/herdr-claude/marketplace`), a
+  `~/.claude/{statusline-account.sh,herdr-profile-label.sh}`, the `wh` Claude plugin (skills `wh:cogitator`, `wh:conclave`, `wh:servo-skull`, `wh:reconsecrate`, `wh:augment`, `wh:petition`, `wh:scriptorium`, `wh:expurgate`, `wh:noosphere`, from a local marketplace copied to `~/.local/share/herdr-claude/marketplace`), a
   marked block in each profile's `CLAUDE.md`, merged entries in each profile's `settings.json`,
   and its own mods, layout and keys under `~/.config/herdr-app`. Backups:
   `*.bak-herdr-claude-<time>` next to every settings file it changes.
@@ -47,7 +47,7 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
 
 | Shortcut | What it does |
 |---|---|
-| `cmd-shift-n` | New Claude space: name it, pick Company or Personal (Tab) and the machine (Shift-Tab: This Mac or one from `hc machine ls`, with its state; defaults to the focused space's), then the folder (Choose… here, typed on another machine); its first tab is named "Cogitator <name>". Keyboard only: Up/Down move between the rows (the one with the keyboard wears an accent bar), Left/Right change the profile, machine or button, Enter creates (on the local Folder row it opens Choose…), Cmd-O chooses or types the folder, Esc cancels |
+| `cmd-shift-n` | New Claude space, whose Claude starts as its Cogitator (the orchestrator, with the `wh:cogitator` skill; plain Claude on another machine): name it, pick Company or Personal (Tab) and the machine (Shift-Tab: This Mac or one from `hc machine ls`, with its state; defaults to the focused space's), then the folder (Choose… here, typed on another machine); its first tab is named "Cogitator <name>". Keyboard only: Up/Down move between the rows (the one with the keyboard wears an accent bar), Left/Right change the profile, machine or button, Enter creates (on the local Folder row it opens Choose…), Cmd-O chooses or types the folder, Esc cancels |
 | `cmd-shift-<arrow>` | New Claude session in a split, with the workspace's profile |
 | `cmd-shift-t` | Fork the focused Claude conversation into a new tab |
 | `cmd-ctrl-<arrow>` | Fork the focused Claude conversation into a split |
@@ -58,6 +58,13 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
 - **Profile everywhere**: Claude's status line shows `● COMPANY` / `● PERSONAL` and the account
   email; Herdr's sidebar and tab bar show a coloured badge for every space and tab running Claude
   (layouts `mechanicus-grey` and `mechanicus-green`).
+- **`wh:cogitator` skill** (a `cmd-shift-n` space starts in it; or "cogitator", "be the cogitator"): the session becomes the space's
+  orchestrating machine-spirit and does no hands-on work: every instruction from you goes to a servo-skull (model and effort by the
+  tier table); a task too big for one skull goes to a skull told to run a conclave and accept its plan itself. Skulls may open their own
+  child skulls, to any depth, and the vox is linear: each reports only to its parent (`hc send`), results bubble up level by level to
+  the Cogitator, which answers you. Panes go left to right: the Cogitator keeps the left half, each depth is a narrower column to the
+  right of its parent, siblings stack at the bottom of their column (`split.sh` places them, from the labels `cogitator.tree` /
+  `cogitator.depth`; conclave workers under a skull join the same column).
 - **`wh:conclave` skill**: "split this into workers" → plan, workers as splits beside the
   orchestrator (or tabs) in git worktrees, each on a model and effort the orchestrator picks from
   the task's complexity (`haiku`/`sonnet`/`opus`, `hc-worker start --model … --effort …`) (`hc-worker start`), coordination with `hc send` / `hc wait`, review, merge, cleanup
@@ -157,22 +164,23 @@ sidebar.
 | Path | Installed to |
 |---|---|
 | `bin/claude-ws` | Starts Claude with a profile (detected from the workspace or given); moves a new split left/up |
-| `bin/hc-worker` | `start` / `list` / `stop` / `prune` for parallel workers |
+| `bin/hc-worker` | `start` / `list` / `stop` / `prune` for parallel workers (an orchestrator in a Cogitator tree stacks its workers below its child skulls, in one column) |
 | `claude/statusline-account.sh` | Status line: profile and account |
 | `claude/herdr-profile-label.sh` | SessionStart/End hook: labels the terminal with `herdr.profile` and `herdr.claude-session` |
 | `claude/settings.fragment.json` | Merged into each profile's `settings.json` |
 | `claude/CLAUDE.md` | Managed block in each profile's `CLAUDE.md` |
 | `.claude-plugin/marketplace.json` | The `herdr-claude` plugin marketplace (one plugin, `wh`); `install.sh` copies it with the plugin to `~/.local/share/herdr-claude/marketplace` and installs `wh@herdr-claude` in every profile |
 | `claude/plugins/wh/` | The `wh` plugin: the Mechanicus skills, called `/wh:<name>` and also by their lore names |
+| `claude/plugins/wh/skills/cogitator/` | The Cogitator: a session that orchestrates its space through servo-skulls (`../servo-skull/split.sh`), linear reports, left-to-right layout; the `cmd-shift-n` space's Claude starts in it |
 | `claude/plugins/wh/skills/conclave/` | Parallel workers skill |
-| `claude/plugins/wh/skills/servo-skull/` | Opens one Claude beside you in a split, fresh or a fork (`split.sh`; it starts as an hc child of the caller, so SERVITORS nests it there, outliving the caller; `--independent`: a plain split with no parent; `--title` / `--purpose`: its labels `servo-skull.title` / `servo-skull.purpose`, shown by the pane header and SERVITORS; with a first prompt it reports back to the caller with `hc send`, then closes itself (`close-self.sh`) when nothing is likely to follow, else waits to be closed or given more orders (`--stay` / `--leave` force one), `--no-report` leaves that out) |
+| `claude/plugins/wh/skills/servo-skull/` | Opens one Claude beside you in a split, fresh or a fork (`split.sh`; it starts as an hc child of the caller, so SERVITORS nests it there, outliving the caller; `--independent`: a plain split with no parent; `--cogitator` (automatic when the caller carries the `cogitator.tree` label): the Cogitator tree's placement, labels and rules for the skull and its own children; `--title` / `--purpose`: its labels `servo-skull.title` / `servo-skull.purpose`, shown by the pane header and SERVITORS; with a first prompt it reports back to the caller with `hc send`, then closes itself (`close-self.sh`) when nothing is likely to follow, else waits to be closed or given more orders (`--stay` / `--leave` force one), `--no-report` leaves that out) |
 | `claude/plugins/wh/skills/reconsecrate/` | Update skill: resets this clone to `origin/main` (local work kept in a stash / backup branch) and runs `install.sh` |
 | `claude/plugins/wh/skills/augment/` | Watches the AUGMENTATIONS notes (`augment-watch.sh`), sends a servo-skull per note (up to 4 at once, worktrees in `<clone>/.claude/worktrees/augment-<id>`, reporting back with `hc send`) and cherry-picks each one's commit onto an `augment/<time>` branch, in a worktree at `~/.local/share/herdr-claude/augment` (takes over an unpublished `litany` one from before the rename) |
 | `claude/plugins/wh/skills/scriptorium/` | Opens files in a JetBrains IDE's LightEdit mode (`open-file.sh <file>...`: the first of PyCharm, IntelliJ IDEA, WebStorm, RubyMine, GoLand, PhpStorm, CLion, Rider, RustRover, DataSpell, DataGrip, Aqua with its launcher on PATH or its `.app` in `/Applications`, `~/Applications`, started detached with `-e`), else in VS Code (`code`); exit 3 when neither is installed |
 | `claude/plugins/wh/skills/expurgate/` | Comment cleanup for a PR: works out the PR and its base, then sends a servo-skull (`../servo-skull/split.sh`) with the brief; it works on the branch checked out here (clean tree required) or in a worktree at `<repo>/.claude/worktrees/expurgate-<branch>` for another branch, commits once, doesn't push |
 | `claude/plugins/wh/skills/noosphere/` | Adds a remote machine to Herdr over ssh: `noosphere.sh` lists `~/.ssh/config` hosts, finds the public key (the target's IdentityFile, `~/.ssh/id_*.pub` or the agent), prints the remote setup block per type (`setup linux\|macos\|windows`), shows host key fingerprints and verifies the key login with a reason on failure (hostkey, auth, refused, timeout, dns); the skill then runs `hc machine add` |
 | `claude/plugins/wh/skills/petition/` | Publishes the augment branch: push, PR to `main` with one line per note, then clears the augment state |
-| `herdr/mods/claude-space/` | The `cmd-shift-n` form: name, profile, machine and folder (the first tab is named "Cogitator <name>"; Tab switches the profile and Shift-Tab the machine while the name has focus, bound as own actions since the Input takes plain Tab) |
+| `herdr/mods/claude-space/` | The `cmd-shift-n` form: name, profile, machine and folder; its Claude starts as the Cogitator (an appended system prompt and a first prompt that load `wh:cogitator`; plain Claude on another machine; the first tab is named "Cogitator <name>"; Tab switches the profile and Shift-Tab the machine while the name has focus, bound as own actions since the Input takes plain Tab) |
 | `herdr/mods/claude-fork*/` | Fork into a tab, or a split per direction (a shortcut can't pass arguments to a mod) |
 | `herdr/shared/fork.js` | Copied into every `claude-fork*` mod (mods can't import across folders) |
 | `herdr/mods/spaces-profile/`, `tabs-profile/` | Copies of Herdr's sidebar list and tab bar, with badges |
