@@ -6,12 +6,25 @@
 // the session label changing on /clear included). Charts beside it: the token tithe per servitor and
 // context saturation. Opened by the census icon in the SERVITORS header or cmd-shift-c.
 //
+// Canvas: each subgraph (a root and its descendants, laid out left to right) is a block, and the
+// blocks are packed into the graph's room: tallest first, in shelves across the width, a block going
+// under an earlier one of its shelf when it fits there. Of the shelf widths tried, the packing that
+// can be drawn biggest wins, and the whole drawing (cards, text, dials, links) is scaled to fit the
+// room (never above 1, nor below MIN_SCALE, where the graph scrolls instead), so a resize redraws
+// it to the window's size. Header tiles and charts narrow with the window too.
+//
 // Data: terminals() for the tree; a Claude terminal's labels herdr.profile (company ~/.claude,
 // personal ~/.claude-personal) and herdr.claude-session name its transcript,
-// <config>/projects/*/<session>.jsonl. TALLY reads only the bytes added since the last reading
+// <config>/projects/*/<session>.jsonl. A Claude terminal without them (its hook never ran, or a
+// claude started inside it cleared them) is found by its foreground process (hc get: argv[0]
+// claude, its folder): the newest transcript of that folder (<config>/projects/<folder with / and .
+// as ->/*.jsonl) not claimed by another terminal, in its profile's config (--profile or
+// CLAUDE_CONFIG_DIR in its argv) or else in either. TALLY reads only the bytes added since the last reading
 // (whole lines; an assistant message written as several lines counts once) and the tallies are
 // kept in shared state, so a reopened census carries on where it stopped. Polls only while open.
-// Read-only: it never writes a transcript or a terminal.
+// Read-only: it never writes a transcript or a terminal. The first reading waits for the launcher
+// to close (closing it cancels the calls started meanwhile, which then never answer), and a reading
+// that hangs anyway is given up after STALE ms so the next one can start.
 //
 // Opening: what mod.open (and the SERVITORS icon) shows is only a launcher, an ordinary window of
 // 82% x 80% of the Herdr window that measures itself, opens the real window and closes. The real
@@ -28,8 +41,9 @@ import { terminals, panes, focused, theme, home, exec, hc, run, shared, setShare
 
 const motion = () => shared("mechanicus.motion") !== false;
 const EVERY = 3000;
-// Node cards and the gaps of the graph, in px.
-const W = 264, H = 112, GX = 64, GY = 16, PAD = 22;
+// Node cards, the gaps of the graph and between subgraphs, in px at scale 1; the smallest scale.
+const W = 264, H = 112, GX = 64, GY = 16, GB = 40, PAD = 22, MIN_SCALE = 0.4;
+const STALE = 45000;
 const CONFIG = { company: ".claude", personal: ".claude-personal" };
 const SMALL = 200000, BIG = 1000000;
 // Window size: its shared key, the limits of a drag, the grip thickness and the margin that catches the moves.
@@ -47,9 +61,11 @@ while [ $# -ge 4 ]; do
   size=$(wc -c < "$f" | tr -d ' ')
   reset=false; if [ "$off" -gt "$size" ]; then off=0; reset=true; fi
   len=$((size - off))
-  used=$(tail -c +$((off + 1)) "$f" | head -c "$len" | LC_ALL=C awk -v t="$len" '{ l = length($0) + 1; n += l } END { if (n > t) n -= l; print n + 0 }')
+  # head -c 0 is an error on macOS: nothing new reads as nothing.
+  slice() { if [ "$1" -gt 0 ]; then tail -c +$((off + 1)) "$f" | head -c "$1"; fi; }
+  used=$(slice "$len" | LC_ALL=C awk -v t="$len" '{ l = length($0) + 1; n += l } END { if (n > t) n -= l; print n + 0 }')
   model=$(jq -r '.model // ""' "$dir/settings.json" 2>/dev/null)
-  tail -c +$((off + 1)) "$f" | head -c "$used" | jq -c -n -R --arg s "$sid" --arg since "$since" --arg model "$model" \
+  slice "$used" | jq -c -n -R --arg s "$sid" --arg since "$since" --arg model "$model" \
     --argjson reset "$reset" --argjson to $((off + used)) '
     def n: [.input_tokens // 0, .cache_creation_input_tokens // 0, .cache_read_input_tokens // 0, .output_tokens // 0];
     [inputs | fromjson? | select(.type == "assistant" and .message.usage != null and .message.model != "<synthetic>")
@@ -63,6 +79,14 @@ while [ $# -ge 4 ]; do
        last: ($ms | last | if . then {id, n, counted} else null end),
        ctx: (if $main then $main.n[0] + $main.n[1] + $main.n[2] else null end), model: $main.model}'
 done
+`;
+
+// find <address> <project folder>...: the address and the newest transcripts of those folders,
+// newest first (for a Claude terminal without its session label).
+const FIND = String.raw`
+a=$1; shift
+for d in "$@"; do for f in "$d"/*.jsonl; do [ -f "$f" ] && printf '%s\n' "$f"; done; done | tr '\n' '\0' \
+  | xargs -0 ls -t 2>/dev/null | head -n 12 | sed "s|^|$a |"
 `;
 
 const fresh = () => ({ to: 0, sum: [0, 0, 0, 0], turns: 0, lastId: null, lastN: [0, 0, 0, 0], lastCounted: false, ctx: null, model: null, settings: "" });
@@ -79,9 +103,17 @@ function fmt(n) {
 // As SERVITORS: a title without its status glyph; a servo-skull's title label first.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const rawStatus = (k) => (typeof k.status === "object" ? k.status?.state : k.status) ?? "idle";
-const session = (k) => k.labels?.["herdr.claude-session"] || null;
 const isLocal = (k) => !String(k.address).includes("/");
-const configDir = (k) => `${home()}/${CONFIG[k.labels?.["herdr.profile"]] ?? CONFIG.company}`;
+// Claude's project folder name for a working folder.
+const slug = (cwd) => String(cwd).replace(/[/.]/g, "-");
+// A profile named by a terminal's argv: claude-ws --profile <p>, or CLAUDE_CONFIG_DIR=<dir>.
+function argvProfile(argv) {
+  const a = (argv ?? []).map(String);
+  const i = a.indexOf("--profile");
+  if (i >= 0 && CONFIG[a[i + 1]]) return a[i + 1];
+  const env = a.find((x) => x.startsWith("CLAUDE_CONFIG_DIR="));
+  return env ? (/claude-personal/.test(env) ? "personal" : "company") : null;
+}
 
 function nameOf(k) {
   const skull = k.labels?.["servo-skull.title"];
@@ -119,10 +151,52 @@ export default class Census extends View {
     this.busy = false;
     this.read = null; // when the last reading finished
     this.error = null;
+    this.found = {}; // per terminal without labels: { session, profile } from its foreground Claude
+    this.gen = 0;
     if (checking()) return;
     cx.timer.after(200, () => this.handle.focus());
-    this.poll(cx);
+    // The first reading only once the launcher has closed (see the header).
+    cx.timer.after(800, (cx) => this.poll(cx));
     cx.timer.every(EVERY, (cx) => this.poll(cx));
+  }
+
+  // A terminal's Claude session and profile: its labels, else what its foreground process tells.
+  session(k) { return k.labels?.["herdr.claude-session"] || this.found?.[k.address]?.session || null; }
+  configDir(k) {
+    const p = k.labels?.["herdr.claude-session"] ? k.labels?.["herdr.profile"] : this.found?.[k.address]?.profile;
+    return `${home()}/${CONFIG[p] ?? CONFIG.company}`;
+  }
+
+  // Claude terminals without a session label: hc get names the foreground process and its folder;
+  // the newest transcript there not claimed by another terminal is taken as theirs.
+  async findUnlabelled(live) {
+    const found = {};
+    const candidates = live.filter((k) => isLocal(k) && !k.labels?.["herdr.claude-session"] && (k.agent || k.program?.agent));
+    if (!candidates.length) { this.found = found; return; }
+    const claimed = new Set(live.map((k) => k.labels?.["herdr.claude-session"]).filter(Boolean));
+    const runs = []; // per terminal: its address and the project folders to look in
+    const want = new Map();
+    await Promise.all(candidates.map(async (k) => {
+      const r = await hc(["get", k.address, "--json"]).catch(() => null);
+      let g = null;
+      try { g = JSON.parse(r?.stdout ?? ""); } catch { return; }
+      const fg = g?.foreground;
+      if (!fg?.argv?.length || !/(^|\/)claude$/.test(String(fg.argv[0]))) return;
+      const profile = k.labels?.["herdr.profile"] || argvProfile(fg.argv) || argvProfile(g.argv ?? k.argv);
+      const dirs = (profile ? [profile] : ["company", "personal"]).map((p) => `${home()}/${CONFIG[p]}/projects/${slug(fg.cwd ?? g.cwd ?? k.cwd)}`);
+      want.set(k.address, profile);
+      runs.push([k.address, ...dirs]);
+    }));
+    const lists = await Promise.all(runs.map((a) => exec("sh", ["-c", FIND, "census", ...a], { timeout: 10000 }).catch(() => null)));
+    for (const r of lists) {
+      for (const line of (r?.stdout ?? "").split("\n")) {
+        const m = line.match(/^(\S+) (.*\/(\.claude(?:-personal)?)\/projects\/[^/]+\/([\w-]+)\.jsonl)$/);
+        if (!m || found[m[1]] || claimed.has(m[4])) continue;
+        found[m[1]] = { session: m[4], profile: want.get(m[1]) ?? (m[3] === ".claude-personal" ? "personal" : "company") };
+        claimed.add(m[4]);
+      }
+    }
+    this.found = found;
   }
 
   // The window's beat, for the launcher to tell it is open; its goodbye when it closes.
@@ -134,14 +208,18 @@ export default class Census extends View {
 
   poll(cx) {
     this.beat();
-    if (this.busy) return;
-    this.busy = true;
+    if (this.busy && Date.now() - this.busy < STALE) return;
+    const gen = ++this.gen;
+    this.busy = Date.now();
     cx.spawn(async (cx) => {
+      const mine = () => gen === this.gen; // a reading given up on drops what it brings back late
       try {
         const live = terminals().filter((k) => k.state === "live");
         const liveSet = new Set(live.map((k) => k.address));
         for (const a of Object.keys(this.sessions)) if (!liveSet.has(a)) { delete this.sessions[a]; delete this.born[a]; }
-        const claude = live.filter((k) => session(k) && isLocal(k));
+        await this.findUnlabelled(live);
+        if (!mine()) return;
+        const claude = live.filter((k) => this.session(k) && isLocal(k));
         // When each terminal opened: terminals() may not carry it, hc get does.
         await Promise.all(claude.filter((k) => this.born[k.address] == null).map(async (k) => {
           let ms = Number(k.created_ms) || null;
@@ -154,19 +232,20 @@ export default class Census extends View {
         const args = [];
         const wanted = new Set();
         for (const k of claude) {
-          const sid = session(k);
+          const sid = this.session(k);
           const list = this.sessions[k.address] ?? [];
           if (!list.includes(sid)) this.sessions[k.address] = [...list, sid];
           for (const s of this.sessions[k.address]) {
             if (wanted.has(s)) continue;
             wanted.add(s);
             const born = this.born[k.address];
-            args.push(configDir(k), s, String(this.tally[s]?.to ?? 0), born ? new Date(born).toISOString() : "");
+            args.push(this.configDir(k), s, String(this.tally[s]?.to ?? 0), born ? new Date(born).toISOString() : "");
           }
         }
         for (const s of Object.keys(this.tally)) if (!wanted.has(s)) delete this.tally[s];
         if (args.length) {
-          const r = await exec("sh", ["-c", TALLY, "census", ...args], { timeout: 120000 });
+          const r = await exec("sh", ["-c", TALLY, "census", ...args], { timeout: STALE - 5000 });
+          if (!mine()) return;
           for (const line of (r.stdout ?? "").split("\n")) {
             if (!line.trim()) continue;
             try { this.merge(JSON.parse(line)); } catch {}
@@ -178,10 +257,9 @@ export default class Census extends View {
         setShared("census.born", this.born);
         this.read = Date.now();
       } catch (e) {
-        this.error = String(e?.message ?? e);
+        if (mine()) this.error = String(e?.message ?? e);
       } finally {
-        this.busy = false;
-        cx.notify();
+        if (mine()) { this.busy = false; cx.notify(); }
       }
     });
   }
@@ -206,7 +284,7 @@ export default class Census extends View {
 
   // One terminal's reading: tokens over all its sessions, context of the current one.
   reading(k) {
-    const sid = session(k);
+    const sid = this.session(k);
     if (!sid) return null;
     if (!isLocal(k)) return { remote: true };
     const now = this.tally[sid];
@@ -214,7 +292,8 @@ export default class Census extends View {
     for (const s of this.sessions[k.address] ?? [sid]) { const st = this.tally[s]; if (st) { sum = add(sum, st.sum); turns += st.turns; } }
     const argv = [...(k.argv ?? []), ...(k.foreground?.argv ?? [])].join(" ");
     const big = /\[1m\]/i.test(`${argv} ${now?.settings ?? ""} ${now?.model ?? ""}`) || (now?.ctx ?? 0) > SMALL;
-    return { sum, turns, ctx: now?.ctx ?? null, window: big ? BIG : SMALL, model: now?.model || now?.settings || "", missing: now?.missing, pending: !now };
+    return { sum, turns, ctx: now?.ctx ?? null, window: big ? BIG : SMALL, model: now?.model || now?.settings || "", missing: now?.missing, pending: !now,
+      guessed: !k.labels?.["herdr.claude-session"] };
   }
 
   setFilter(on, cx) {
@@ -274,16 +353,17 @@ export default class Census extends View {
   // Context dial: a cog of twelve teeth around a ring filled by the share of the window in use.
   dial(t, size, frac, color) {
     const p = (v) => `${v}%`;
-    const r = 13.5, sw = 4;
+    const k = size / 44; // drawn for 44 px, scaled with the card
+    const r = 13.5 * k, sw = Math.max(1, 4 * k);
     const R = (r / size) * 100;
     const ringPath = () => PathBuilder.stroke(sw).move_to(p(50), p(50 - R))
       .arc_to(p(R), p(R), 0, false, true, p(50), p(50 + R))
       .arc_to(p(R), p(R), 0, false, true, p(50), p(50 - R)).build();
-    let teeth = PathBuilder.stroke(3);
+    let teeth = PathBuilder.stroke(Math.max(1, 3 * k));
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * 2 * Math.PI, s = Math.sin(a), c = Math.cos(a);
-      teeth = teeth.move_to(p(50 + ((r + 4) / size) * 100 * s), p(50 - ((r + 4) / size) * 100 * c))
-        .line_to(p(50 + ((r + 7.5) / size) * 100 * s), p(50 - ((r + 7.5) / size) * 100 * c));
+      teeth = teeth.move_to(p(50 + ((r + 4 * k) / size) * 100 * s), p(50 - ((r + 4 * k) / size) * 100 * c))
+        .line_to(p(50 + ((r + 7.5 * k) / size) * 100 * s), p(50 - ((r + 7.5 * k) / size) * 100 * c));
     }
     const layer = (path, color) => window.paint_path(path, color).absolute().top(0).left(0).size_full();
     let el = div().relative().size(size).flex_none()
@@ -297,7 +377,7 @@ export default class Census extends View {
         .arc_to(p(R), p(R), 0, f > 0.5, true, p(50 + R * Math.sin(a)), p(50 - R * Math.cos(a))).build(), color));
     }
     return el.child(div().absolute().top(0).left(0).size_full().flex().items_center().justify_center()
-      .text_size(9.5).text_color(frac == null ? t.dim : t.foreground).child(frac == null ? "—" : `${Math.round(f * 100)}`));
+      .text_size(9.5 * k).text_color(frac == null ? t.dim : t.foreground).child(frac == null ? "—" : `${Math.round(f * 100)}`));
   }
 
   // Colour of a context share: green, amber from half, red from four fifths.
@@ -325,11 +405,11 @@ export default class Census extends View {
     return [t.done, t.muted, t.dim, t.accent]; // input, cache creation, cache read, output
   }
 
-  status(t, s) {
-    if (s === "working") return svg("mods/chrome-mechanicus/spinner.svg").size(11).flex_none().text_color(t.working).spin(900);
-    if (s === "blocked" || s === "error") return div().size(8).flex_none().bg(t.blocked);
-    if (s === "done") return div().size(7).flex_none().bg(t.done);
-    return div().size(7).flex_none().border(1.5).border_color(t.idle ?? t.dim);
+  status(t, s, z = (v) => v) {
+    if (s === "working") return svg("mods/chrome-mechanicus/spinner.svg").size(z(11)).flex_none().text_color(t.working).spin(900);
+    if (s === "blocked" || s === "error") return div().size(z(8)).flex_none().bg(t.blocked);
+    if (s === "done") return div().size(z(7)).flex_none().bg(t.done);
+    return div().size(z(7)).flex_none().border(Math.max(1, z(1.5))).border_color(t.idle ?? t.dim);
   }
 
   focus(k) {
@@ -353,61 +433,65 @@ export default class Census extends View {
 
   // A node card, one framed unit that keeps everything inside its border: a header plate (glyph,
   // name, address, status), the readings (context dial beside CTX and Σ) and a footer with the
-  // token tithe bar across the card's width.
-  node(t, n, maxTokens, stop) {
+  // token tithe bar across the card's width. Every measure is z()'d: the card is drawn at scale s.
+  node(t, n, maxTokens, stop, s) {
+    const z = (v) => Math.round(v * s * 10) / 10;
     const k = n.k, r = n.r;
     const frac = r?.ctx != null ? r.ctx / r.window : null;
     const sub = !!k.parent;
     const edge = n.on ? t.accent : r ? t.input : t.border;
     const glyph = r
-      ? div().size(18).flex_none().bg(sub ? t.raised : t.accent).flex().items_center().justify_center()
-        .child(svg(`mods/spaces-profile/skulls/${sub ? "skull-06" : "skull-01"}.svg`).size(13).text_color(sub ? t.accent : t.accent_foreground))
-      : div().size(18).flex_none().border(1).border_color(t.border).flex().items_center().justify_center()
-        .child(svg("mods/chrome-mechanicus/terminal.svg").size(11).text_color(t.dim));
+      ? div().size(z(18)).flex_none().bg(sub ? t.raised : t.accent).flex().items_center().justify_center()
+        .child(svg(`mods/spaces-profile/skulls/${sub ? "skull-06" : "skull-01"}.svg`).size(z(13)).text_color(sub ? t.accent : t.accent_foreground))
+      : div().size(z(18)).flex_none().border(1).border_color(t.border).flex().items_center().justify_center()
+        .child(svg("mods/chrome-mechanicus/terminal.svg").size(z(11)).text_color(t.dim));
     let tip = `${nameOf(k)}\n${k.address} · ${whereOf(k)}`;
     if (r && !r.remote) {
       tip += `\ncontext ${fmt(r.ctx)} of ${fmt(r.window)}${r.model ? ` · ${r.model}` : ""}`;
       tip += `\nsince opening: ${fmt(total(r.sum))} tokens in ${r.turns} turns`;
       tip += `\n  input ${fmt(r.sum[0])} · cache write ${fmt(r.sum[1])} · cache read ${fmt(r.sum[2])} · output ${fmt(r.sum[3])}`;
+      if (r.guessed) tip += "\nno session label: its folder's newest transcript";
     }
     const tallied = r && !r.remote && !r.missing;
     const model = r && !r.remote ? this.modelName(r.model) : "";
-    const quiet = (text, color) => div().flex_1().min_h(0).px(10).flex().items_center().text_size(10).text_color(color).child(text);
-    const row = (label, value, color, rest) => h_flex().gap(4).items_center().text_size(10.5)
-      .child(div().w(26).flex_none().text_color(t.dim).child(label))
+    const quiet = (text, color) => div().flex_1().min_h(0).px(z(10)).flex().items_center().text_size(z(10)).text_color(color).child(text);
+    const row = (label, value, color, rest) => h_flex().gap(z(4)).items_center().text_size(z(10.5))
+      .child(div().w(z(26)).flex_none().text_color(t.dim).child(label))
       .child(div().text_color(color).child(value))
       .child(div().min_w(0).truncate().text_color(t.dim).child(rest));
     const body = !r ? quiet(k.program?.agent ? "no cogitator link" : "plain terminal: no cogitator", t.dim)
       : r.remote ? quiet("remote forge: not tallied", t.dim)
       : r.missing ? quiet("data-stack not found", t.blocked)
-      : h_flex().flex_1().min_h(0).px(8).gap(10).items_center()
-        .child(this.dial(t, 44, frac, this.heat(t, frac)))
-        .child(v_flex().flex_1().min_w(0).gap(5)
+      : h_flex().flex_1().min_h(0).px(z(8)).gap(z(10)).items_center()
+        .child(this.dial(t, z(44), frac, this.heat(t, frac)))
+        .child(v_flex().flex_1().min_w(0).gap(z(5))
           .child(row("CTX", r.pending ? "reading…" : fmt(r.ctx), this.heat(t, frac), `/ ${fmt(r.window)}${frac != null ? ` · ${Math.round(Math.min(1, frac) * 100)}%` : ""}`))
           .child(row("Σ", fmt(total(r.sum)), t.foreground, `· ${r.turns} turns`)));
+    const w = z(W);
     return v_flex()
       .id(`node-${k.address}`)
-      .absolute().left(n.x).top(n.y).w(W).h(H).overflow_hidden()
+      .absolute().left(z(n.x)).top(z(n.y)).w(w).h(z(H)).overflow_hidden()
       .bg(t.popover).border(1).border_color(edge)
       .cursor_pointer().hover((el) => el.bg(t.hover))
       .tooltip(tip)
       .on_mouse_down("left", stop)
       .on_click(() => this.focus(k))
-      .child(h_flex().h(34).flex_none().px(8).gap(6).items_center().bg(t.chrome).border_b(1).border_color(edge)
+      .child(h_flex().h(z(34)).flex_none().px(z(8)).gap(z(6)).items_center().bg(t.chrome).border_b(1).border_color(edge)
         .child(glyph)
         .child(v_flex().flex_1().min_w(0)
-          .child(div().truncate().text_size(11.5).text_color(t.foreground).child(nameOf(k)))
-          .child(div().truncate().text_size(9).text_color(t.dim).child(`${k.address} · ${whereOf(k)}`)))
-        .when(!!model, (el) => el.child(div().flex_none().px(5).py(1).border(1).border_color(t.border).text_size(8.5).text_color(t.dim).child(model.toUpperCase())))
-        .child(this.status(t, rawStatus(k))))
+          .child(div().truncate().text_size(z(11.5)).text_color(t.foreground).child(nameOf(k)))
+          .child(div().truncate().text_size(z(9)).text_color(t.dim).child(`${k.address} · ${whereOf(k)}`)))
+        .when(!!model, (el) => el.child(div().flex_none().px(z(5)).py(z(1)).border(1).border_color(t.border).text_size(z(8.5)).text_color(t.dim).child(model.toUpperCase())))
+        .child(this.status(t, rawStatus(k), z)))
       .child(body)
-      .when(tallied, (el) => el.child(h_flex().h(14).flex_none().px(8).gap(6).items_center().border_t(1).border_color(t.border)
-        .child(div().text_size(8.5).text_color(t.dim).child("TITHE"))
-        .child(this.tithe(t, r.sum, W - 2 - 16 - 6 - 30, maxTokens, 4))));
+      .when(tallied, (el) => el.child(h_flex().h(z(14)).flex_none().px(z(8)).gap(z(6)).items_center().border_t(1).border_color(t.border)
+        .child(div().text_size(z(8.5)).text_color(t.dim).child("TITHE"))
+        .child(this.tithe(t, r.sum, Math.max(0, Math.floor(w - 2 - z(16) - z(6) - z(30))), maxTokens, Math.max(2, z(4))))));
   }
 
-  // Lays the tree out left to right: a leaf takes the next row, a parent sits midway along its children.
-  layout(roots, kids) {
+  // One subgraph, laid out left to right in its own frame: a leaf takes the next row, a parent
+  // sits midway along its children.
+  tree(root, kids) {
     const nodes = [];
     let row = 0, depth = 0;
     const place = (k, d) => {
@@ -418,35 +502,90 @@ export default class Census extends View {
       nodes.push(n);
       return n;
     };
-    roots.forEach((k) => place(k, 0));
-    for (const n of nodes) { n.x = PAD + n.d * (W + GX); n.y = PAD + n.row * (H + GY); }
-    return { nodes, w: PAD * 2 + (depth + 1) * W + depth * GX, h: PAD * 2 + Math.max(row, 1) * (H + GY) - GY };
+    place(root, 0);
+    for (const n of nodes) { n.x = n.d * (W + GX); n.y = n.row * (H + GY); }
+    return { nodes, w: (depth + 1) * W + depth * GX, h: row * (H + GY) - GY };
   }
 
+  // Packs the blocks (tallest first) into shelves no wider than `limit`: a block goes under an
+  // earlier one of the current shelf when that column is wide enough and the shelf has the height
+  // left, else to the right of the shelf, else on a new shelf. Returns the spots and the extent.
+  shelve(blocks, limit) {
+    const spots = [];
+    let shelf = null, w = 0, h = 0;
+    for (const b of blocks) {
+      const col = shelf?.cols.find((c) => b.w <= c.w && c.bottom + GB + b.h <= shelf.y + shelf.h);
+      let x, y;
+      if (col) { x = col.x; y = col.bottom + GB; col.bottom = y + b.h; }
+      else if (shelf && shelf.right + GB + b.w <= limit) {
+        x = shelf.right + GB; y = shelf.y;
+        shelf.cols.push({ x, w: b.w, bottom: y + b.h });
+        shelf.right = x + b.w;
+      } else {
+        y = shelf ? shelf.y + shelf.h + GB : 0; x = 0;
+        shelf = { y, h: b.h, right: b.w, cols: [{ x, w: b.w, bottom: y + b.h }] };
+      }
+      spots.push({ b, x, y });
+      w = Math.max(w, x + b.w);
+      h = Math.max(h, y + b.h);
+    }
+    return { spots, w, h };
+  }
+
+  // The canvas: every subgraph packed into the room (w x h px), at the biggest scale that fits.
+  layout(roots, kids, room) {
+    const blocks = roots.map((k) => this.tree(k, kids)).sort((a, b) => b.h - a.h || b.w - a.w);
+    if (!blocks.length) return { nodes: [], w: 0, h: 0, s: 1 };
+    // Shelf widths worth trying: the widest block, and every run of blocks side by side.
+    const limits = new Set([Math.max(...blocks.map((b) => b.w))]);
+    let run = -GB;
+    for (const b of blocks) { run += GB + b.w; limits.add(run); }
+    let best = null;
+    for (const limit of limits) {
+      const p = this.shelve(blocks, limit);
+      const fw = p.w + PAD * 2, fh = p.h + PAD * 2;
+      const s = Math.min(1, room.w / fw, room.h / fh);
+      // Biggest scale first; at the same scale the smaller area, then the lower one.
+      if (!best || s > best.s + 1e-6 || (Math.abs(s - best.s) <= 1e-6 && (fw * fh < best.fw * best.fh - 1 || (fw * fh <= best.fw * best.fh + 1 && fh < best.fh)))) best = { p, s, fw, fh };
+    }
+    const nodes = [];
+    for (const { b, x, y } of best.p.spots) for (const n of b.nodes) { n.x = PAD + x + n.x; n.y = PAD + y + n.y; nodes.push(n); }
+    return { nodes, w: best.fw, h: best.fh, s: Math.max(MIN_SCALE, best.s) };
+  }
+
+  // The links, drawn in the canvas's own units (percentages of it), so they scale with it.
   graph(t, g, maxTokens, stop) {
+    const s = g.s;
     const edges = g.nodes.flatMap((n) => n.kids.map((c) => [n, c]));
     const px = (v) => `${(v / g.w) * 100}%`, py = (v) => `${(v / g.h) * 100}%`;
-    let canvas = div().relative().w(g.w).h(g.h).flex_none();
+    let canvas = div().relative().w(Math.ceil(g.w * s)).h(Math.ceil(g.h * s)).flex_none();
     if (edges.length) {
-      let path = PathBuilder.stroke(1.5);
+      let path = PathBuilder.stroke(Math.max(1, 1.5 * s));
       for (const [a, b] of edges) {
         const x1 = a.x + W, y1 = a.y + H / 2, x2 = b.x, y2 = b.y + H / 2, mx = x1 + GX / 2;
         path = path.move_to(px(x1), py(y1)).line_to(px(mx), py(y1)).line_to(px(mx), py(y2)).line_to(px(x2), py(y2));
       }
       canvas = canvas.child(window.paint_path(path.build(), t.input).absolute().top(0).left(0).size_full());
       // Junctions: a node where a link leaves its parent, a socket where it enters the child.
+      const j = Math.max(3, 6 * s), q = Math.max(2, 4 * s);
       for (const [a, b] of edges) {
-        canvas = canvas.child(div().absolute().left(a.x + W + GX / 2 - 3).top(a.y + H / 2 - 3).size(6).bg(t.accent))
-          .child(div().absolute().left(b.x - 4).top(b.y + H / 2 - 2).size(4).bg(t.muted));
+        canvas = canvas.child(div().absolute().left((a.x + W + GX / 2) * s - j / 2).top((a.y + H / 2) * s - j / 2).size(j).bg(t.accent))
+          .child(div().absolute().left(b.x * s - q).top((b.y + H / 2) * s - q / 2).size(q).bg(t.muted));
       }
     }
-    return canvas.children(g.nodes.map((n) => this.node(t, n, maxTokens, stop)));
+    return canvas.children(g.nodes.map((n) => this.node(t, n, maxTokens, stop, s)));
   }
 
-  // The scanner line of AUSPEX and SERVITORS, sweeping the graph.
+  // The scanner line of AUSPEX and SERVITORS, sweeping the graph; its box is the graph's room.
   withSweep(t, inner) {
     return div().id("census-sweep").relative().flex_1().min_w(0).min_h(0)
-      .on_size_change((size, cx) => { if (Math.abs((this.sweepH ?? 0) - size.height) > 1) { this.sweepH = size.height; cx.notify(); } })
+      .on_size_change((size, cx) => {
+        const r = this.room;
+        if (r && Math.abs(r.w - size.width) <= 1 && Math.abs(r.h - size.height) <= 1) return;
+        this.room = { w: size.width, h: size.height };
+        this.sweepH = size.height;
+        cx.notify();
+      })
       .child(inner)
       .when(motion() && (this.sweepH ?? 0) > 20, (el) => el.child(div().absolute().left(0).right(0).top(0).h(2).bg(t.muted).opacity(0.18)
         .loop("top", { from: 0, to: this.sweepH - 2, period: 12000, easing: "linear" })));
@@ -466,10 +605,16 @@ export default class Census extends View {
     }
     const readings = new Map(live.map((k) => [k.address, this.reading(k)]));
     // Servitors only: agents, and whatever has one below it.
-    const keeps = (k) => !this.servitorsOnly || k.program?.agent || session(k) || (kids.get(k.address) ?? []).some(keeps);
+    const keeps = (k) => !this.servitorsOnly || k.program?.agent || this.session(k) || (kids.get(k.address) ?? []).some(keeps);
     const shownKids = new Map([...kids].map(([p, ks]) => [p, ks.filter(keeps)]));
     const roots = shownKids.get(null) ?? [];
-    const g = this.layout(roots, shownKids);
+    const { w, h } = this.size;
+    // Narrow windows: a narrower chart column, header and tiles that give way.
+    const chartW = Math.round(Math.max(200, Math.min(302, w * 0.2))), bar = chartW - 26;
+    const narrow = w < 1100;
+    // The graph's room: measured, else what the window leaves it (header, tiles, section title).
+    const room = this.room ?? { w: w - chartW - 2, h: h - 36 - 64 - 24 - 2 };
+    const g = this.layout(roots, shownKids, { w: Math.max(1, room.w - 2), h: Math.max(1, room.h - 2) });
     const shown = focused()?.terminal;
     for (const n of g.nodes) { n.r = readings.get(n.k.address); n.on = n.k.address === shown; }
     const claude = g.nodes.filter((n) => n.r && !n.r.remote && !n.r.missing);
@@ -477,9 +622,10 @@ export default class Census extends View {
     const sumAll = claude.reduce((s, n) => add(s, n.r.sum), [0, 0, 0, 0]);
     const held = claude.reduce((s, n) => s + (n.r.ctx ?? 0), 0);
 
-    const tile = (label, value, color) => v_flex().px(12).py(6).gap(2).border(1).border_color(t.border).bg(t.chrome).min_w(120)
-      .child(div().text_size(9.5).text_color(t.dim).child(label))
-      .child(div().text_size(16).text_color(color ?? t.foreground).child(value));
+    const tile = (label, value, color) => v_flex().px(narrow ? 8 : 12).py(6).gap(2).border(1).border_color(t.border).bg(t.chrome)
+      .map((el) => (narrow ? el.flex_1().min_w(0) : el.min_w(120)))
+      .child(div().truncate().text_size(9.5).text_color(t.dim).child(label))
+      .child(div().truncate().text_size(narrow ? 14 : 16).text_color(color ?? t.foreground).child(value));
     const legend = h_flex().gap(10).items_center().text_size(9.5).text_color(t.dim)
       .children([["CACHE READ", 2], ["CACHE WRITE", 1], ["INPUT", 0], ["OUTPUT", 3]].map(([label, i]) => h_flex().gap(4).items_center()
         .child(div().size(8).bg(this.titheColors(t)[i])).child(label)));
@@ -494,7 +640,7 @@ export default class Census extends View {
         .child(h_flex().gap(6).text_size(10.5)
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(nameOf(n.k)))
           .child(div().text_color(t.muted).child(fmt(total(n.r.sum)))))
-        .child(this.tithe(t, n.r.sum, 276, maxTokens, 8))));
+        .child(this.tithe(t, n.r.sum, bar, maxTokens, 8))));
     const saturation = v_flex().gap(8).px(12).py(10)
       .children([...claude].sort((a, b) => (b.r.ctx ?? 0) / b.r.window - (a.r.ctx ?? 0) / a.r.window).map((n) => {
         const f = n.r.ctx != null ? Math.min(1, n.r.ctx / n.r.window) : 0;
@@ -504,10 +650,10 @@ export default class Census extends View {
             .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(nameOf(n.k)))
             .child(div().text_color(c).child(n.r.ctx != null ? `${Math.round(f * 100)}%` : "—"))
             .child(div().text_color(t.dim).child(`${fmt(n.r.ctx)}/${fmt(n.r.window)}`)))
-          .child(div().relative().w(276).h(8).bg(t.raised)
-            .child(div().absolute().left(0).top(0).h_full().w(Math.round(276 * f)).bg(c))
-            .child(div().absolute().left(Math.round(276 * 0.5)).top(0).h_full().w(1).bg(t.chrome))
-            .child(div().absolute().left(Math.round(276 * 0.8)).top(0).h_full().w(1).bg(t.chrome)));
+          .child(div().relative().w(bar).h(8).bg(t.raised)
+            .child(div().absolute().left(0).top(0).h_full().w(Math.round(bar * f)).bg(c))
+            .child(div().absolute().left(Math.round(bar * 0.5)).top(0).h_full().w(1).bg(t.chrome))
+            .child(div().absolute().left(Math.round(bar * 0.8)).top(0).h_full().w(1).bg(t.chrome)));
       }));
 
     const toggle = (id, label, on, action) => div().id(id).px(6).h(20).flex().items_center().text_size(10.5)
@@ -516,7 +662,6 @@ export default class Census extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => action(cx)).child(label);
     const note = this.error ? `the rite faltered: ${this.error}` : this.read ? `augury ${Math.max(0, Math.round((Date.now() - this.read) / 1000))}s ago` : "consulting the data-stacks…";
 
-    const { w, h } = this.size;
     const d = this.drag;
     const card = v_flex().id("census").w(w).h(h)
       .bg(t.canvas).border(1).border_color(t.accent)
@@ -527,10 +672,10 @@ export default class Census extends View {
         .text_size(12).text_color(t.accent)
         .child(svg("mods/chrome-mechanicus/gear.svg").size(13).flex_none().when(motion(), (el) => el.spin(9000)))
         .child(div().flex_none().child("NOOSPHERIC CENSUS"))
-        .child(div().flex_none().text_size(10.5).text_color(t.dim).child("+++ cogitator report +++"))
-        .child(div().flex_1())
-        .child(div().text_size(10).text_color(this.error ? t.blocked : t.dim)
-          .when(this.busy && motion(), (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1000 })).child(note))
+        .when(!narrow, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("+++ cogitator report +++")))
+        .child(div().flex_1().min_w(0).flex().justify_end()
+          .child(div().min_w(0).truncate().text_size(10).text_color(this.error ? t.blocked : t.dim)
+            .when(this.busy && motion(), (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1000 })).child(note)))
         .child(h_flex().gap(0).flex_none()
           .child(toggle("filter-all", "ALL TERMINALS", !this.servitorsOnly, (cx) => this.setFilter(false, cx)))
           .child(toggle("filter-servitors", "SERVITORS", this.servitorsOnly, (cx) => this.setFilter(true, cx))))
@@ -538,21 +683,20 @@ export default class Census extends View {
           .hover((el) => el.text_color(t.foreground)).tooltip("Close the census (Esc)")
           .on_mouse_down("left", stop).on_click(() => { this.close(); closeOverlay(props()?.overlay); })
           .child(svg("mods/chrome-mechanicus/x.svg").size(13))))
-      .child(h_flex().flex_none().px(14).py(10).gap(10).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().flex_none().px(14).py(10).gap(narrow ? 6 : 10).items_center().overflow_hidden().border_b(1).border_color(t.border)
         .child(tile("TERMINALS", String(g.nodes.length)))
         .child(tile("CLAUDE SERVITORS", String(claude.length), t.accent))
         .child(tile("TOKENS SINCE AWAKENING", fmt(total(sumAll))))
         .child(tile("OUTPUT", fmt(sumAll[3]), t.accent))
         .child(tile("CONTEXT HELD", fmt(held), t.muted))
-        .child(div().flex_1())
-        .child(legend))
+        .when(!narrow, (el) => el.child(div().flex_1()).child(legend)))
       .child(h_flex().flex_1().min_h(0).items_stretch()
         .child(v_flex().flex_1().min_w(0).min_h(0)
-          .child(section("NOOSPHERE LINKS · parent → child"))
+          .child(section(`NOOSPHERE LINKS · parent → child${g.s < 0.999 ? ` · ${Math.round(g.s * 100)}%` : ""}`))
           .child(this.withSweep(t, div().id("census-graph").size_full().overflow_scrollbar().on_mouse_down("left", stop)
             .child(g.nodes.length ? this.graph(t, g, maxTokens, stop)
               : div().p(16).text_size(12).text_color(t.dim).child("The noosphere is silent: no live terminal.")))))
-        .child(v_flex().w(302).flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.chrome)
+        .child(v_flex().w(chartW).flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.chrome)
           .child(div().id("census-charts").flex_1().min_h(0).overflow_y_scrollbar().on_mouse_down("left", stop)
             .child(section("TOKEN TITHE · since opening"))
             .child(titheChart)
