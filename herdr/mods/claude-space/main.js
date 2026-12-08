@@ -1,6 +1,7 @@
 // New space with Claude running under the company or personal profile, on this Mac
-// or another machine (`hc machine ls`). On this Mac its Claude is always the space's Cogitator (the
-// wh:cogitator skill: it delegates every instruction to servo-skulls laid out left to right).
+// or another machine (`hc machine ls`). Its Claude is always the space's Cogitator (the
+// wh:cogitator skill: it delegates every instruction to servo-skulls laid out left to right). For
+// another machine the dialog first carries the Cogitator's skills there (shipKit), then creates.
 // Keyboard only: Up/Down move between the rows (Name, Profile, Machine, Folder, the buttons),
 // Left/Right change the Profile or Machine choice (and the button), Enter creates (on the local
 // Folder row it opens Choose…, on the buttons it presses the marked one), Cmd-O chooses the
@@ -12,19 +13,44 @@
 // outside the Inputs only, so inside one they still move the cursor.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, theme, focused, spaces, machines, home, pickFolder, exec, hc, checking } from "herdr";
+import { run, props, closeOverlay, theme, focused, spaces, machines, home, pickFolder, exec, hc, checking, notify } from "herdr";
 
-// On another machine `home()` is the wrong home: its own $HOME expands there.
+// The profile's Claude config folder under the home (null: Claude's default, ~/.claude).
 const PROFILES = [
-  { id: "company", label: "Company", argv: () => ["claude"] },
-  { id: "personal", label: "Personal", argv: (machine) => machine
-    ? ["sh", "-c", 'CLAUDE_CONFIG_DIR="$HOME/.claude-personal" exec claude']
-    : ["env", `CLAUDE_CONFIG_DIR=${home()}/.claude-personal`, "claude"] },
+  { id: "company", label: "Company", config: null },
+  { id: "personal", label: "Personal", config: ".claude-personal" },
 ];
 
+// Another machine has neither this window's herdr-app nor (as a rule) the wh plugin. So the
+// dialog copies the plugin's cogitator and servo-skull skills there (KIT, under its $HOME; a
+// fresh copy each time, from install.sh's), and its Claude loads them with --plugin-dir.
+// WH_REMOTE_WINDOW tells split.sh that the window is elsewhere: skulls start there as hc
+// sub-agents, and this window's SERVITORS gives them their splits.
+const KIT = ".cache/herdr-claude/wh";
+const KIT_SKILLS = ["skills/cogitator", "skills/servo-skull"];
+
+// On another machine `home()` is the wrong home: its own $HOME expands there.
+function claudeArgv(profile, machine, args) {
+  if (!machine) return [...(profile.config ? ["env", `CLAUDE_CONFIG_DIR=${home()}/${profile.config}`] : []), "claude", ...args];
+  const config = profile.config ? ` CLAUDE_CONFIG_DIR="$HOME/${profile.config}"` : "";
+  return ["sh", "-c", `export WH_REMOTE_WINDOW=1 WH_PLUGIN_DIR="$HOME/${KIT}"${config}; `
+    + 'if [ -d "$WH_PLUGIN_DIR" ]; then set -- --plugin-dir "$WH_PLUGIN_DIR" "$@"; else unset WH_PLUGIN_DIR; fi; exec claude "$@"',
+    "sh", ...args];
+}
+
+// Packs the kit here (no macOS metadata for a Linux tar) and unpacks it there through hc, over
+// the copy before (the path is spelled out there, never a variable that could come up empty).
+const UNPACK = `d="$HOME/${KIT}" && mkdir -p "$d" && rm -rf "$HOME/${KIT}" && mkdir "$d" && tar -xf - -C "$d"`;
+async function shipKit(machine) {
+  const r = await exec("sh", ["-c",
+    'cd "$1" || exit 1; m="$2" unpack="$3"; shift 3; export PATH="$HOME/.local/bin:$PATH"\n'
+    + 'COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - .claude-plugin "$@" | hc exec -i --on "$m" --timeout 60 -- sh -c "$unpack"',
+    "sh", `${home()}/.local/share/herdr-claude/marketplace/claude/plugins/wh`, machine, UNPACK, ...KIT_SKILLS], { timeout: 70000 });
+  return r.code === 0;
+}
+
 // The Cogitator wakes with the wh:cogitator skill: in its system prompt (it survives /compact)
-// and as its first prompt, which loads the skill at once. Only on this Mac: its skulls need
-// herdr-app and the wh plugin, which another machine doesn't have.
+// and as its first prompt, which loads the skill at once.
 const COGITATOR_SYSTEM = "You are the Cogitator of this Herdr space, its orchestrating machine-spirit. Follow the wh:cogitator skill: you do no hands-on work yourself; every instruction from the person goes to a servo-skull, and you answer the person with what your skulls report.";
 const COGITATOR_FIRST = "Awaken as the Cogitator of this space: load the wh:cogitator skill now, follow it, and await the person's orders.";
 const COGITATOR_ARGS = ["--append-system-prompt", COGITATOR_SYSTEM, COGITATOR_FIRST];
@@ -65,6 +91,7 @@ export default class ClaudeSpace extends View {
     this.homes = {}; // machine -> its $HOME, for "~/..." typed there
     this.name = "";
     this.done = false; // submit() ran: the space is on its way
+    this.shipping = null; // the machine the Cogitator's skills are travelling to
     this.input = InputState.new({ value: "", placeholder: "Workspace name" });
     this.input.on("change", (_e, cx) => { this.name = this.input.value(); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.submit(cx));
@@ -149,7 +176,7 @@ export default class ClaudeSpace extends View {
   enter(cx) {
     if (this.row === "folder" && !this.machine) this.choose(cx);
     else if (this.row === "buttons" && this.button === "cancel") this.close_();
-    else this.submit();
+    else this.submit(cx);
   }
 
   // Cmd-O: the folder picker here, the typed folder on another machine.
@@ -180,7 +207,7 @@ export default class ClaudeSpace extends View {
   // One Enter reaches submit() twice: the Input's own Enter emits "submit" and, a single-line
   // Input letting the key go on up, the dialog's bound claude_space::Enter calls it as well. The
   // first one creates the space; the rest find the dialog already done.
-  submit() {
+  submit(cx) {
     if (this.done) return;
     this.done = true;
     const profile = PROFILES.find((p) => p.id === this.profile);
@@ -189,14 +216,25 @@ export default class ClaudeSpace extends View {
       localStorage.setItem("machine", this.machine ?? "");
     } catch {}
     const folder = this.machine ? this.remoteFolder() : this.folder;
-    this.close_();
     // The sidebar and tab bar show the profile as a badge (spaces-profile, tabs-profile).
     // The space keeps the plain name; its first tab (the Claude one) is "Cogitator <name>".
     const name = this.name.trim();
-    const args = { argv: [...profile.argv(this.machine), ...(this.machine ? [] : COGITATOR_ARGS)], machine: this.machine ?? "", tab: name ? `Cogitator ${name}` : "Cogitator" };
+    const args = { argv: claudeArgv(profile, this.machine, COGITATOR_ARGS), machine: this.machine ?? "", tab: name ? `Cogitator ${name}` : "Cogitator" };
     if (folder) args.folder = folder;
     if (name) args.name = name;
-    run("space.new", args);
+    const machine = this.machine;
+    if (!machine || checking()) { this.close_(); run("space.new", args); return; }
+    // Another machine: the dialog stays up, saying so, while the skills travel; the space is made
+    // before the dialog closes, which would end this task.
+    this.shipping = machine;
+    cx.notify();
+    cx.spawn(async () => {
+      const ok = await shipKit(machine).catch(() => false);
+      if (!ok) notify({ title: `The Cogitator's skills didn't reach ${machine}`, level: "warning",
+        body: "Its Claude starts with the copy left there before, or as a plain session. Check that install.sh has run here and that the machine is connected (hc machine ls)." });
+      run("space.new", args);
+      this.close_();
+    });
   }
 
   key(e, cx) {
@@ -262,8 +300,9 @@ export default class ClaudeSpace extends View {
             .child(button("cs-browse", "Choose…", false, this.row === "folder", (_e, cx) => this.choose(cx)))))
       .child(h_flex().pt(18).pl(12).gap(6).items_center()
         .child(div().flex_1().text_size(11).text_color(t.dim)
-          .child(onButtons ? "←→ pick  ·  Enter to press" : "Enter creates  ·  Esc cancels"))
+          .child(this.shipping ? `Consecrating ${this.shipping}: the Cogitator's skills travel there…`
+            : onButtons ? "←→ pick  ·  Enter to press" : "Enter creates  ·  Esc cancels"))
         .child(button("cs-cancel", "Cancel", false, onButtons && this.button === "cancel", () => this.close_()))
-        .child(button("cs-create", "Create", true, onButtons && this.button === "create", () => this.submit())));
+        .child(button("cs-create", "Create", true, onButtons && this.button === "create", (_e, cx) => this.submit(cx))));
   }
 }

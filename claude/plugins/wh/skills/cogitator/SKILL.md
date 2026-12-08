@@ -1,6 +1,6 @@
 ---
 name: cogitator
-description: Make this Claude session the Cogitator of its Herdr space, the orchestrating machine-spirit that does no hands-on work itself. It hands every instruction from the person to a servo-skull (a Claude in a split, on the model and effort that fit), has a skull run a conclave when one skull is not enough (accepting the plan itself), lets skulls open their own child skulls to any depth with linear reporting (each child reports only to its parent, results bubble up to the Cogitator, which answers the person), and lays the panes out left to right (the Cogitator keeps the left half, each depth a narrower column to the right, siblings stacked at the bottom of their column). A new space from cmd-shift-n starts in this role. Use when the user says "cogitator", "be the cogitator", "awaken the cogitator", or asks this session to orchestrate, to delegate everything to servo-skulls, or to run the space as a tree of skulls. Only works inside a Herdr terminal ($HC_TERMINAL_ID set) on this Mac.
+description: Make this Claude session the Cogitator of its Herdr space, the orchestrating machine-spirit that does no hands-on work itself. It hands every instruction from the person to a servo-skull (a Claude in a split, on the model and effort that fit), has a skull run a conclave when one skull is not enough (accepting the plan itself), lets skulls open their own child skulls to any depth with linear reporting (each child reports only to its parent, results bubble up to the Cogitator, which answers the person), and lays the panes out left to right (the Cogitator keeps the left half, each depth a narrower column to the right, siblings stacked at the bottom of their column). A new space from cmd-shift-n starts in this role. Use when the user says "cogitator", "be the cogitator", "awaken the cogitator", or asks this session to orchestrate, to delegate everything to servo-skulls, or to run the space as a tree of skulls. Only works inside a Herdr terminal ($HC_TERMINAL_ID set): on this Mac, or on another machine in a space the cmd-shift-n dialog made there (WH_REMOTE_WINDOW=1).
 ---
 
 # The Cogitator
@@ -12,8 +12,12 @@ your skulls hover to your right.
 ## 0. Awaken
 
 - `echo $HC_TERMINAL_ID` must be set, and `herdr-app status` must answer (the window runs on
-  this Mac). If not, say the Cogitator can't rise here (no Herdr, or a remote machine where the
-  skulls can't be placed) and work as a plain session.
+  this machine), unless `echo $WH_REMOTE_WINDOW` says `1`: then this is a space on another
+  machine (cmd-shift-n made it, and copied these skills here). The window runs on another
+  computer, so don't use `herdr-app` at all (where this machine has a Herdr of its own, it would
+  drive the wrong window): `split.sh` starts each skull here through hc and the window gives it
+  its split. If neither holds, say the Cogitator can't rise here (no Herdr) and work as a plain
+  session.
 - Read `hc --skill` once, and the `wh:servo-skull` skill: its `split.sh` is how you open skulls,
   its tier table how you pick their model and effort, its section 4 how you handle reports.
 - Consecrate this terminal as the tree's root, so every skull below knows the tree:
@@ -46,6 +50,9 @@ your skulls hover to your right.
    conclave on it (the `wh:conclave` skill) and to accept the plan itself: show the plan in its
    pane and start the workers without waiting for the person, then review, merge on the current
    branch and report the outcome to you. Mention it to the person when you open it.
+   On another machine (`WH_REMOTE_WINDOW=1`) there is no conclave (its workers need the window
+   on their own machine): tell that skull instead to split the work among child skulls of its
+   own, each in its own worktree for parallel changes (rule 6), and to merge their commits.
 4. **Skulls open skulls.** A skull may open its own child skulls, to any depth, with the same
    `split.sh`; they inherit the tree (labels `cogitator.tree`, `cogitator.depth`) and its rules.
 5. **Linear vox.** Each skull takes orders only from its parent and reports only to it; it gives

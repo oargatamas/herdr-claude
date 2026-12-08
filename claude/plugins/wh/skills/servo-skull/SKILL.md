@@ -90,6 +90,13 @@ Don't ask the person to confirm the choice: say it in one line when you report t
   their results into its report and doesn't report done while a child still works, and runs a
   conclave without waiting for the person when its brief says to accept the plan itself. So if
   you are a skull of the tree, open your helpers this way and report only to your parent.
+- **On another machine** (`echo $WH_REMOTE_WINDOW` says `1`: a space cmd-shift-n made there,
+  which copied these skills to `~/.cache/herdr-claude/wh`) the window runs on another computer
+  and `herdr-app` can't reach it; don't use `herdr-app` there. `split.sh` then starts the skull
+  here as an hc child the same way (`claude` itself, with this session's `CLAUDE_CONFIG_DIR` and
+  these skills; no jq needed), labels it `servo-skull.place` (`tree`, or the `right|down` you
+  gave), and the window's SERVITORS gives it its split beside this pane by the same rules. It
+  prints `{"terminal": …}`; `--independent` doesn't work there.
 - `--fork` copies the whole conversation; mention that it is costly when it is long.
 - A folder outside a trusted project shows Claude's folder-trust prompt in the new pane.
   Never answer it yourself (no `hc keys`, no forced sends): tell the person which pane needs them.
@@ -113,7 +120,7 @@ not the person.
    from it, open a new skull). `— close me, or send further orders`: close it or give it more work:
    - Close it when the task is clearly finished and nothing follows:
      `herdr-app do pane.close '{"pane":"<pane>"}'` (this hangs up its Claude; `hc kill
-     <terminal>` if its pane is gone).
+     <terminal>` if its pane is gone, and always on another machine, `WH_REMOTE_WINDOW=1`).
    - More work for it (a follow-up the person asked for, a fix to what it did):
      `hc send <terminal> "<orders>"`; it reports again when done.
    - When it is the person's call (they may want to look at its pane, or keep it), ask them and
