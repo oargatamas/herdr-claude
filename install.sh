@@ -211,7 +211,10 @@ if [ "$HERDR" = 1 ]; then
       warn "these copies of Herdr's sidebar, tab bar and help were made from Herdr $built; this is $have. If anything looks off, re-copy them (see README: Herdr updates)"
     fi
     for m in "$REPO"/herdr/mods/*/; do
-      name=$(basename "$m"); rm -rf "$H/mods/$name"; cp -R "$m" "$H/mods/$name"
+      # Staged, then moved in: a running Herdr writes its gpui-kit.d.ts and jsconfig.json into a
+      # new mod folder at once, which made a direct cp fail with "File exists" (seen on Windows).
+      name=$(basename "$m"); tmp="$H/.install-$name-$STAMP"
+      rm -rf "$tmp"; cp -R "$m" "$tmp"; rm -rf "$H/mods/$name"; mv "$tmp" "$H/mods/$name"
     done
     for d in claude-fork claude-fork-left claude-fork-right claude-fork-up claude-fork-down; do cp "$REPO/herdr/shared/fork.js" "$H/mods/$d/"; done
     for d in spaces-profile tabs-profile; do cp "$REPO/herdr/shared/profile.js" "$H/mods/$d/"; done
