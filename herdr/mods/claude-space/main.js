@@ -1,5 +1,6 @@
 // New space with Claude running under the company or personal profile, on this Mac
-// or another machine (`hc machine ls`).
+// or another machine (`hc machine ls`). On this Mac its Claude is always the space's Cogitator (the
+// wh:cogitator skill: it delegates every instruction to servo-skulls laid out left to right).
 // Keyboard only: Up/Down move between the rows (Name, Profile, Machine, Folder, the buttons),
 // Left/Right change the Profile or Machine choice (and the button), Enter creates (on the local
 // Folder row it opens Choose…, on the buttons it presses the marked one), Cmd-O chooses the
@@ -20,6 +21,13 @@ const PROFILES = [
     ? ["sh", "-c", 'CLAUDE_CONFIG_DIR="$HOME/.claude-personal" exec claude']
     : ["env", `CLAUDE_CONFIG_DIR=${home()}/.claude-personal`, "claude"] },
 ];
+
+// The Cogitator wakes with the wh:cogitator skill: in its system prompt (it survives /compact)
+// and as its first prompt, which loads the skill at once. Only on this Mac: its skulls need
+// herdr-app and the wh plugin, which another machine doesn't have.
+const COGITATOR_SYSTEM = "You are the Cogitator of this Herdr space, its orchestrating machine-spirit. Follow the wh:cogitator skill: you do no hands-on work yourself; every instruction from the person goes to a servo-skull, and you answer the person with what your skulls report.";
+const COGITATOR_FIRST = "Awaken as the Cogitator of this space: load the wh:cogitator skill now, follow it, and await the person's orders.";
+const COGITATOR_ARGS = ["--append-system-prompt", COGITATOR_SYSTEM, COGITATOR_FIRST];
 
 const ROWS = ["name", "profile", "machine", "folder", "buttons"];
 const BUTTONS = ["cancel", "create"];
@@ -185,7 +193,7 @@ export default class ClaudeSpace extends View {
     // The sidebar and tab bar show the profile as a badge (spaces-profile, tabs-profile).
     // The space keeps the plain name; its first tab (the Claude one) is "Cogitator <name>".
     const name = this.name.trim();
-    const args = { argv: profile.argv(this.machine), machine: this.machine ?? "", tab: name ? `Cogitator ${name}` : "Cogitator" };
+    const args = { argv: [...profile.argv(this.machine), ...(this.machine ? [] : COGITATOR_ARGS)], machine: this.machine ?? "", tab: name ? `Cogitator ${name}` : "Cogitator" };
     if (folder) args.folder = folder;
     if (name) args.name = name;
     run("space.new", args);

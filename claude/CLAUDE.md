@@ -18,7 +18,9 @@ Custom commands (in `~/.local/bin`):
   workspace's profile (company = `~/.claude`, personal = `~/.claude-personal`).
 - `hc-worker start|list|stop|prune`: parallel workers in Herdr splits (or tabs) and git worktrees. For
   splitting work across agents, use the `wh:conclave` skill, which drives it; for one Claude beside you to work
-  with by hand, the `wh:servo-skull` skill. The `wh` plugin also has `wh:reconsecrate` (update
+  with by hand, the `wh:servo-skull` skill; `wh:cogitator` makes a session its space's orchestrator
+  (a cmd-shift-n space starts as one): it delegates every instruction to servo-skulls, which may
+  open their own, each reporting only to its parent. The `wh` plugin also has `wh:reconsecrate` (update
   from the repo), `wh:augment` (AUSPEX's AUGMENTATIONS, the self-improvement notes, become commits), `wh:petition` (their PR),
   `wh:scriptorium` (a file opened in a JetBrains IDE's LightEdit, else VS Code),
   `wh:expurgate` (a servo-skull cleans the unnecessary comments out of a PR) and `wh:noosphere`
