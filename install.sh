@@ -161,7 +161,7 @@ has_alias() {
 }
 # The interactive shell's rc file for the login shell (zsh or bash), else nothing.
 shell_rc() {
-  case "$(basename "${SHELL:-}")" in
+  case "$(basename "${SHELL:-}" .exe)" in   # Git Bash on Windows: /usr/bin/bash.exe
     zsh) echo "$HOME/.zshrc" ;;
     bash) if [ "$(uname)" = Darwin ] && [ ! -f "$HOME/.bashrc" ]; then echo "$HOME/.bash_profile"; else echo "$HOME/.bashrc"; fi ;;
     *) echo "" ;;
