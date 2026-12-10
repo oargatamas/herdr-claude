@@ -89,7 +89,9 @@ Don't ask the person to confirm the choice: say it in one line when you report t
   reports only to you, orders only its own children (opened the same way, to any depth), folds
   their results into its report and doesn't report done while a child still works, and runs a
   conclave without waiting for the person when its brief says to accept the plan itself. So if
-  you are a skull of the tree, open your helpers this way and report only to your parent.
+  you are a skull of the tree, open your helpers this way and report only to your parent. Which
+  work to split, and on which tier, follows the `wh:cogitator` skill's rules 2-5 (smallest
+  checkable subtasks, cheapest tier, opus by exception, re-split at each checkpoint).
 - **On another machine** (`echo $WH_REMOTE_WINDOW` says `1`: a space cmd-shift-n made there,
   which copied these skills to `~/.cache/herdr-claude/wh`) the window runs on another computer
   and `herdr-app` can't reach it; don't use `herdr-app` there. `split.sh` then starts the skull
