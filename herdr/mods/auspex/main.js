@@ -2,7 +2,7 @@
 //   REPO-SPIRIT: git branch, upstream ahead/behind, dirty counts, last commit (icon: full
 //     message in a dialog), submodules with their state and branch (found for detached commits)
 //   PULL-PETITIONS & CI: (a failing PR gets a DIAGNOSE button: Claude in a split, asked why) the PR of every session in the shown tab and PR links found in
-//     those terminals' text, with checks and review state (via gh); only PRs of the focused
+//     those terminals' text, with checks and review state (via gh), merged links hidden unless the MERGED toggle shows them; only PRs of the focused
 //     terminal's repository (sessions of the same repo, any folder or worktree; links matching one of its git remotes)
 //   AUGMENTATIONS: self-improvement notes for the Herdr mods and Claude, in a markdown file
 //     (~/.local/share/herdr-claude/todos.md); the expand icon shows them all in a dialog;
@@ -232,6 +232,7 @@ export default class Auspex extends View {
     this.repo = null;          // { root, machine, branch, upstream, ahead, behind, staged, unstaged, untracked, conflicts, commit }
     this.cwdKey = null;
     this.busy = false;
+    try { this.mergedShown = localStorage.getItem("merged-shown") === "1"; } catch { this.mergedShown = false; } // merged linked PRs; hidden by default
     this.tabPrs = [];          // [{ key, sessions: [names], branch, cwd, pr, error }] for the shown tab
     this.prCache = {};         // machine|cwd|branch → { at, pr, error }
     this.mentions = [];        // [{ url, sessions: [names], pr }] PR links seen in the shown tab's terminals
@@ -363,7 +364,7 @@ export default class Auspex extends View {
       this.urlCache[url] = { at: Date.now(), pr };
     }));
     const own = new Set(this.tabPrs.map((g) => g.pr?.url).filter(Boolean));
-    this.mentions = [...found.entries()].filter(([url]) => !own.has(url)).slice(-12).reverse()
+    this.mentions = [...found.entries()].filter(([url]) => !own.has(url)).reverse()
       .map(([url, sessions]) => ({ url, sessions, cwd: where.get(url) ?? null, pr: this.urlCache[url]?.pr ?? null }));
   }
 
@@ -517,6 +518,12 @@ export default class Auspex extends View {
   toggleSubs() {
     this.subsShut = !this.subsShut;
     try { localStorage.setItem("subs-collapsed", this.subsShut ? "1" : "0"); } catch {}
+  }
+
+  // Shows or hides the merged linked PRs, remembered across reloads.
+  toggleMerged() {
+    this.mergedShown = !this.mergedShown;
+    try { localStorage.setItem("merged-shown", this.mergedShown ? "1" : "0"); } catch {}
   }
 
   // Full commit message in a dialog (this mod, opened again with props.commit).
@@ -875,11 +882,20 @@ export default class Auspex extends View {
     }
 
     // ── PRs and CI
-    body.child(heading("✠", "PULL-PETITIONS & CI", this.tabAt ? ago(this.tabAt) : ""));
+    const tabSwitching = Boolean(this.tabSwitch) || (this.tabKeyNow !== null && this.tabKey() !== this.tabKeyNow);
+    const tabPrs = tabSwitching ? [] : this.tabPrs, found = tabSwitching ? [] : this.mentions;
+    const merged = found.filter((m) => m.pr?.state === "MERGED").length;
+    const mentions = (this.mergedShown ? found : found.filter((m) => m.pr?.state !== "MERGED")).slice(0, 12);
+    const mergedColor = this.mergedShown ? (t.ansi5 ?? t.accent) : t.dim;
+    body.child(heading("✠", "PULL-PETITIONS & CI", h_flex().gap(6).items_center()
+      .child(div().id("merged-toggle").flex_none().px(4).border(1).border_color(mergedColor).text_color(mergedColor)
+        .text_size(10).cursor_pointer().hover((el) => el.bg(t.hover).text_color(t.accent))
+        .tooltip(this.mergedShown ? "Merged petitions are shown: click to hide them" : "Merged petitions are hidden: click to show them")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.toggleMerged(); cx.notify(); })
+        .child(this.mergedShown ? "MERGED shown" : merged ? `MERGED ·${merged} hidden` : "MERGED hidden"))
+      .when(Boolean(this.tabAt), (el) => el.child(ago(this.tabAt)))));
     // The PR of every session in the shown tab, with its link.
     body.child(div().text_size(10.5).text_color(t.dim).mb(4).child("THIS REPO'S SESSIONS"));
-    const tabSwitching = Boolean(this.tabSwitch) || (this.tabKeyNow !== null && this.tabKey() !== this.tabKeyNow);
-    const tabPrs = tabSwitching ? [] : this.tabPrs, mentions = tabSwitching ? [] : this.mentions;
     if (!tabPrs.length && (this.tabBusy || tabSwitching)) body.child(div().py(2).child(this.rite(t, "noosphere")));
     else if (this.scope) body.child(row("sessions", `${this.scope}: no petitions to read`, t.dim));
     else if (!tabPrs.length) body.child(row("sessions", "no session of this repo on a git branch", t.dim));
