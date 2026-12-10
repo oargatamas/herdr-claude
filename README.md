@@ -59,15 +59,19 @@ gh repo clone oargatamas/herdr-claude ~/projects/herdr-claude
   email; Herdr's sidebar and tab bar show a coloured badge for every space and tab running Claude
   (layouts `mechanicus-grey` and `mechanicus-green`).
 - **`wh:cogitator` skill** (a `cmd-shift-n` space starts in it; or "cogitator", "be the cogitator"): the session becomes the space's
-  orchestrating machine-spirit and does no hands-on work: every instruction from you goes to a servo-skull (model and effort by the
-  tier table); a task too big for one skull goes to a skull told to run a conclave and accept its plan itself. Skulls may open their own
+  orchestrating machine-spirit and does no hands-on work: it splits every instruction from you into the smallest subtasks that can
+  be checked on their own, shows you the split (subtask → model/effort) and gives each to a servo-skull on the cheapest tier that
+  fits (`haiku`/`low`, `sonnet`/`medium`; `opus`/`high` only by exception, with a reason). Work with several parts goes to a lead
+  skull that runs a conclave, accepts its plan itself and, after each round, re-splits what is left (review findings become small
+  fix workers) until the review is clean; each re-split is shown to you too. Skulls may open their own
   child skulls, to any depth, and the vox is linear: each reports only to its parent (`hc send`), results bubble up level by level to
   the Cogitator, which answers you. Panes go left to right: the Cogitator keeps the left half, each depth is a narrower column to the
   right of its parent, siblings stack at the bottom of their column (`split.sh` places them, from the labels `cogitator.tree` /
   `cogitator.depth`; conclave workers under a skull join the same column). In a space on another machine the window's `herdr-app`
   can't be reached from there: `cmd-shift-n` copies the `cogitator` and `servo-skull` skills to its `~/.cache/herdr-claude/wh` (each
   time, from the local marketplace copy) and starts Claude with `--plugin-dir` and `WH_REMOTE_WINDOW=1`; `split.sh` then starts each
-  skull there as an hc child labelled `servo-skull.place`, and SERVITORS gives it its split by the same rule. No conclave there.
+  skull there as an hc child labelled `servo-skull.place`, and SERVITORS gives it its split by the same rule. No conclave there: the
+  lead skull runs the same loop with child skulls.
 - **`wh:conclave` skill**: "split this into workers" → plan, workers as splits beside the
   orchestrator (or tabs) in git worktrees, each on a model and effort the orchestrator picks from
   the task's complexity (`haiku`/`sonnet`/`opus`, `hc-worker start --model … --effort …`) (`hc-worker start`), coordination with `hc send` / `hc wait`, review, merge, cleanup

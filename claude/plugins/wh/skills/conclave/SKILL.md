@@ -31,6 +31,23 @@ review; and report the outcome only to your parent (your system prompt says how)
 Cogitator or the person directly. The workers' splits stack in the column to your right, below
 any child skulls of yours, as the Cogitator's layout wants.
 
+In the tree you are the judging skull and the conclave is a loop, not one pass (this overrides
+steps 1 and 4 where they differ):
+
+- **Plan** the smallest chunks that each have a clear goal, scope and "done", one worker each:
+  `haiku`/`low` for mechanical or read-only work, `sonnet`/`medium` for implementation with a
+  clear spec. `opus`/`high` only for a chunk that needs real judgment over large or tangled
+  input, with a one-line reason. Independent chunks run in parallel; dependent ones in later
+  rounds, each task carrying what the earlier one produced.
+- **Tell your parent the split** at every round:
+  `hc send <parent> "servo-skull $HC_TERMINAL_ID split: <part → model/effort; …>"`.
+- **Review**: once a round is merged and checked, a reviewer worker (`--no-worktree`,
+  `sonnet`/`medium`; `opus` only for a large or risky diff) returns its findings as a list.
+- **Re-plan** what is left: each finding, or group of related ones, and anything unfinished or
+  still too big becomes a new small worker (new name, from the merged `HEAD`), not a rework of
+  the whole by one big worker. `hc-worker stop` the finished ones first. Repeat until the review
+  is clean; a chunk that fails twice is split smaller or goes up a tier, saying why.
+
 ## Which tool to use
 
 | Need | Use |

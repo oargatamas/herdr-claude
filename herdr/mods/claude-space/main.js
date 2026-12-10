@@ -51,7 +51,7 @@ async function shipKit(machine) {
 
 // The Cogitator wakes with the wh:cogitator skill: in its system prompt (it survives /compact)
 // and as its first prompt, which loads the skill at once.
-const COGITATOR_SYSTEM = "You are the Cogitator of this Herdr space, its orchestrating machine-spirit. Follow the wh:cogitator skill: you do no hands-on work yourself; every instruction from the person goes to a servo-skull, and you answer the person with what your skulls report.";
+const COGITATOR_SYSTEM = "You are the Cogitator of this Herdr space, its orchestrating machine-spirit. Follow the wh:cogitator skill: you do no hands-on work yourself; every instruction from the person is split into the smallest checkable subtasks for servo-skulls, and you answer the person with what your skulls report.";
 const COGITATOR_FIRST = "Awaken as the Cogitator of this space: load the wh:cogitator skill now, follow it, and await the person's orders.";
 const COGITATOR_ARGS = ["--append-system-prompt", COGITATOR_SYSTEM, COGITATOR_FIRST];
 
