@@ -171,7 +171,10 @@ if [ "$remote" = 1 ]; then
   # goes; SERVITORS, in that window, keeps it in a split beside this terminal's pane.
   label_args=(--label "servo-skull.parent=$me" --label "servo-skull.place=$([ "$placed" = 1 ] && echo "$direction" || echo tree)")
   for l in ${labels[@]+"${labels[@]}"}; do label_args+=(--label "$l"); done
-  env_args=(WH_REMOTE_WINDOW=1)
+  # hc runs the program in the core daemon's environment, whose PATH lacks ~/.local/bin: pass an
+  # absolute claude and this shell's PATH.
+  claude_bin=$(command -v claude) || die "claude not found on PATH"
+  env_args=(WH_REMOTE_WINDOW=1 "PATH=$PATH")
   config="${CLAUDE_CONFIG_DIR:-}"
   if [ ${#ws_args[@]} -gt 0 ]; then
     case "${ws_args[1]}" in
@@ -186,7 +189,7 @@ if [ "$remote" = 1 ]; then
     env_args+=("WH_PLUGIN_DIR=$WH_PLUGIN_DIR"); plugin=(--plugin-dir "$WH_PLUGIN_DIR")
   fi
   out=$(hc run --bg --json --parent "$me" --outlive-parent --no-notify --cwd "$folder" "${label_args[@]}" -- \
-    env "${env_args[@]}" claude ${plugin[@]+"${plugin[@]}"} ${claude_args[@]+"${claude_args[@]}"})
+    env "${env_args[@]}" "$claude_bin" ${plugin[@]+"${plugin[@]}"} ${claude_args[@]+"${claude_args[@]}"})
   addr=$(grep -o '"address":"[^"]*"' <<<"$out" | head -1 | sed 's/.*:"//; s/"$//')
   [ -n "$addr" ] || die "hc run didn't start Claude"
   printf '{"terminal":"%s","pane":"placed by the Herdr window beside this one"}\n' "$addr"
