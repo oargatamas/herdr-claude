@@ -1,7 +1,8 @@
 // New space with Claude running under the company or personal profile, on this Mac
 // or another machine (`hc machine ls`). Its Claude is always the space's Cogitator (the
 // wh:cogitator skill: it delegates every instruction to servo-skulls laid out left to right). For
-// another machine the dialog first carries the Cogitator's skills there (shipKit), then creates.
+// another machine the dialog first carries the Cogitator's skills there (shipKit), then creates;
+// its terminal reconsecrates that machine's own herdr-claude before Claude starts (RECONSECRATE).
 // Keyboard only: Up/Down move between the rows (Name, Profile, Machine, Folder, the buttons),
 // Left/Right change the Profile or Machine choice (and the button), Enter creates (on the local
 // Folder row it opens Choose…, on the buttons it presses the marked one), Cmd-O chooses the
@@ -21,20 +22,58 @@ const PROFILES = [
   { id: "personal", label: "Personal", config: ".claude-personal" },
 ];
 
-// Another machine has neither this window's herdr-app nor (as a rule) the wh plugin. So the
-// dialog copies the plugin's cogitator and servo-skull skills there (KIT, under its $HOME; a
-// fresh copy each time, from install.sh's), and its Claude loads them with --plugin-dir.
+// Another machine doesn't have this window's herdr-app. Where it has a herdr-claude clone of its
+// own (install.sh ran there), the space's terminal first performs the Rite of Reconsecration
+// there (RECONSECRATE: the clone reset to origin/main and install.sh run, only when either moved),
+// so its Claude starts on the whole wh plugin, current. Only a machine without the installed
+// plugin loads the kit: the cogitator and servo-skull skills, copied there each time (KIT, under
+// its $HOME, from install.sh's copy here) and loaded with --plugin-dir. That copy is also named wh,
+// so loaded beside the installed plugin it would hide every other wh skill.
 // WH_REMOTE_WINDOW tells split.sh that the window is elsewhere: skulls start there as hc
 // sub-agents, and this window's SERVITORS gives them their splits.
 const KIT = ".cache/herdr-claude/wh";
 const KIT_SKILLS = ["skills/cogitator", "skills/servo-skull"];
+const SHARE = ".local/share/herdr-claude";
+
+// The remote rite, as wh:reconsecrate does it: dirty files to a stash, unpushed commits to a
+// backup branch, the clone reset to origin/main, install.sh. Skipped when the clone is on
+// origin/main and the installed plugin matches it; a failure is said and the Claude starts anyway,
+// on what is installed.
+const RECONSECRATE = String.raw`
+r=$(cat "$HOME/${SHARE}/repo" 2>/dev/null)
+mp="$HOME/${SHARE}/marketplace/claude/plugins/wh"
+if [ -n "$r" ] && [ -d "$r/.git" ]; then
+  printf '\033[2m⚙ The Rite of Reconsecration on %s…\033[0m\n' "$(hostname)"
+  if git -C "$r" fetch -q --prune origin; then
+    if [ "$(git -C "$r" rev-parse HEAD)" = "$(git -C "$r" rev-parse origin/main)" ] && [ -z "$(git -C "$r" status --porcelain)" ] \
+      && diff -rq "$r/claude/plugins/wh" "$mp" >/dev/null 2>&1; then
+      echo "  ✓ already consecrated: $(git -C "$r" log --oneline -1)"
+    else
+      s=$(date +%Y%m%d-%H%M%S)
+      [ -n "$(git -C "$r" log --oneline origin/main..HEAD 2>/dev/null)" ] && git -C "$r" branch "backup/reconsecrate-$s" HEAD && echo "  · unpushed commits kept on backup/reconsecrate-$s"
+      [ -n "$(git -C "$r" status --porcelain)" ] && git -C "$r" stash push -u -q -m "reconsecrate $s" && echo "  · local changes kept in the stash \"reconsecrate $s\""
+      { git -C "$r" checkout -q -f main 2>/dev/null || git -C "$r" checkout -q -f -b main origin/main; } \
+        && git -C "$r" reset -q --hard origin/main && git -C "$r" clean -fdq \
+        && "$r/install.sh" --no-personal --no-switch > "$HOME/${SHARE}/reconsecrate.log" 2>&1 \
+        && echo "  ✓ consecrated to $(git -C "$r" log --oneline -1)" \
+        || echo "  ! the rite faltered (~/${SHARE}/reconsecrate.log): Claude starts on what is installed"
+      grep -E '^ *!' "$HOME/${SHARE}/reconsecrate.log" 2>/dev/null
+    fi
+  else echo "  ! no word from origin: Claude starts on what is installed"
+  fi
+fi
+if [ -d "$mp" ]; then unset WH_PLUGIN_DIR
+elif [ -d "$WH_PLUGIN_DIR" ]; then set -- --plugin-dir "$WH_PLUGIN_DIR" "$@"
+else unset WH_PLUGIN_DIR
+fi
+exec claude "$@"
+`;
 
 // On another machine `home()` is the wrong home: its own $HOME expands there.
 function claudeArgv(profile, machine, args) {
   if (!machine) return [...(profile.config ? ["env", `CLAUDE_CONFIG_DIR=${home()}/${profile.config}`] : []), "claude", ...args];
   const config = profile.config ? ` CLAUDE_CONFIG_DIR="$HOME/${profile.config}"` : "";
-  return ["sh", "-c", `export WH_REMOTE_WINDOW=1 WH_PLUGIN_DIR="$HOME/${KIT}"${config}; `
-    + 'if [ -d "$WH_PLUGIN_DIR" ]; then set -- --plugin-dir "$WH_PLUGIN_DIR" "$@"; else unset WH_PLUGIN_DIR; fi; exec claude "$@"',
+  return ["sh", "-c", `export PATH="$HOME/.local/bin:$PATH" WH_REMOTE_WINDOW=1 WH_PLUGIN_DIR="$HOME/${KIT}"${config}\n${RECONSECRATE}`,
     "sh", ...args];
 }
 

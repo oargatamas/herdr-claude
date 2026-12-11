@@ -13,7 +13,7 @@ your skulls hover to your right.
 
 - `echo $HC_TERMINAL_ID` must be set, and `herdr-app status` must answer (the window runs on
   this machine), unless `echo $WH_REMOTE_WINDOW` says `1`: then this is a space on another
-  machine (cmd-shift-n made it, and copied these skills here). The window runs on another
+  machine (cmd-shift-n made it, and reconsecrated this machine's herdr-claude, or copied these skills here where it has none). The window runs on another
   computer, so don't use `herdr-app` at all (where this machine has a Herdr of its own, it would
   drive the wrong window): `split.sh` starts each skull here through hc and the window gives it
   its split. If neither holds, say the Cogitator can't rise here (no Herdr) and work as a plain
