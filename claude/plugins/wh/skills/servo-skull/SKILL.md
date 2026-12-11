@@ -93,7 +93,7 @@ Don't ask the person to confirm the choice: say it in one line when you report t
   work to split, and on which tier, follows the `wh:cogitator` skill's rules 2-5 (smallest
   checkable subtasks, cheapest tier, opus by exception, re-split at each checkpoint).
 - **On another machine** (`echo $WH_REMOTE_WINDOW` says `1`: a space cmd-shift-n made there,
-  which copied these skills to `~/.cache/herdr-claude/wh`) the window runs on another computer
+  which reconsecrated this machine's herdr-claude, or copied these skills to `~/.cache/herdr-claude/wh` where it has none) the window runs on another computer
   and `herdr-app` can't reach it; don't use `herdr-app` there. `split.sh` then starts the skull
   here as an hc child the same way (`claude` itself, with this session's `CLAUDE_CONFIG_DIR` and
   these skills; no jq needed), labels it `servo-skull.place` (`tree`, or the `right|down` you
